@@ -3188,7 +3188,7 @@ impl App {
         }
         // (time in seconds, event)
         const EVENTS: &[f32] = &[
-            2.0, 3.2, 4.4, 5.6, 7.4, 8.0, 9.0, 10.0, 14.6, 15.8, 16.6, 18.2, 21.6, 22.4,
+            2.0, 3.2, 4.4, 5.6, 7.4, 8.0, 9.0, 10.0, 14.6, 15.8, 16.6, 18.2, 20.0, 23.0, 23.8,
         ];
         ctx.request_repaint();
         let t = self.demo.0.elapsed().as_secs_f32();
@@ -3248,7 +3248,14 @@ impl App {
                     self.open_print(vec![p]);
                 }
             }
-            12 => self.printing = None,
+            12 => {
+                // Switch to black & white: the preview turns grey.
+                if let Some(pu) = self.printing.as_mut() {
+                    pu.mono = Some(true);
+                    pu.sync_colour();
+                }
+            }
+            13 => self.printing = None,
             _ => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
         self.demo.1 += 1;
