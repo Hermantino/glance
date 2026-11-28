@@ -5,9 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-11-28
+
 ### Added
 - Print in colour or black & white, right in the print dialog. Black & white photos are recognised and printed in black & white by default, and the preview shows the photo the way it will print. Uses the printer's own black & white setting when it has one (e.g. Epson's black-ink-only mode), and asks CUPS for monochrome on printers that support it.
-- Open a photo or folder from inside glance: the Open button in the toolbar (Ctrl+O for a photo, Ctrl+Shift+O for a folder) uses the desktop's own file chooser, and a photo or folder dropped onto the window opens too. An empty window shows an Open button.
+- Open a photo or folder from inside glance: the Open button in the toolbar (Ctrl+O for a photo, Ctrl+Shift+O for a folder) uses the desktop's own file chooser, and a photo or folder dropped onto the window opens too. An empty window shows an Open button, and if the desktop has no file chooser, glance says which package to install.
 
 ## [0.1.4] - 2026-11-21
 
@@ -72,7 +74,8 @@ First public release.
 - Photo details panel: file facts plus camera, lens, exposure, date and location from EXIF, including RAW files.
 - RAW files show the camera's embedded preview; "Develop RAW…" opens them in an installed RAW developer.
 
-[Unreleased]: https://github.com/Hermantino/glance/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/Hermantino/glance/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/Hermantino/glance/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Hermantino/glance/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Hermantino/glance/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Hermantino/glance/compare/v0.1.1...v0.1.2
