@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- Print in colour or black & white, right in the print dialog. Black & white photos are recognised and printed in black & white by default, and the preview shows the photo the way it will print. Uses the printer's own black & white setting when it has one (e.g. Epson's black-ink-only mode), and asks CUPS for monochrome on printers that support it.
+
 ## [0.1.4] - 2026-11-21
 
 ### Added

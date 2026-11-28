@@ -267,6 +267,73 @@ pub fn value_label(key: &str, v: &str) -> String {
     named.to_string()
 }
 
+/// Driver options that switch between colour and black-and-white printing.
+const COLOUR_KEYS: [&str; 5] = [
+    "Ink",
+    "ColorModel",
+    "print-color-mode",
+    "ColorMode",
+    "BRMonoColor",
+];
+
+/// Whether a value of a colour option prints in black & white (Some(true)), in colour
+/// (Some(false)), or is something else (None).
+fn is_mono_value(v: &str) -> Option<bool> {
+    let v = v.to_ascii_lowercase();
+    if ["gray", "grey", "mono", "black"]
+        .iter()
+        .any(|w| v.contains(w))
+    {
+        Some(true)
+    } else if ["color", "colour", "rgb", "cmy"]
+        .iter()
+        .any(|w| v.contains(w))
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The driver option that picks colour or black & white, if the printer has one:
+/// (option index, value index for colour, value index for black & white).
+pub fn colour_option(opts: &[PpdOption]) -> Option<(usize, usize, usize)> {
+    opts.iter().enumerate().find_map(|(i, o)| {
+        if !COLOUR_KEYS.contains(&o.key.as_str()) {
+            return None;
+        }
+        let find = |mono: bool| {
+            // The driver's default first, when it is the right kind.
+            std::iter::once(o.default)
+                .chain(0..o.values.len())
+                .find(|&j| o.values.get(j).and_then(|v| is_mono_value(v)) == Some(mono))
+        };
+        Some((i, find(false)?, find(true)?))
+    })
+}
+
+/// Whether a photo is black & white: almost no pixel has visible colour.
+pub fn is_greyscale(img: &RgbaImage) -> bool {
+    let n = img.pixels().len().max(1);
+    let coloured = img
+        .pixels()
+        .filter(|p| {
+            let [r, g, b, _] = p.0;
+            r.max(g).max(b) - r.min(g).min(b) > 8
+        })
+        .count();
+    coloured * 100 < n
+}
+
+/// Turn a photo into greys (Rec. 709 luma), as it will print in black & white.
+pub fn greyscale(img: &mut RgbaImage) {
+    for p in img.pixels_mut() {
+        let [r, g, b, a] = p.0;
+        let y = (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32).round() as u8;
+        p.0 = [y, y, y, a];
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Scale {
     /// Whole photo visible; white bands where the shapes differ.
@@ -365,6 +432,8 @@ pub struct Job {
     pub dest: String,
     pub options: Vec<(String, String)>,
     pub copies: u32,
+    /// Print in black & white: the photos are sent in greys.
+    pub mono: bool,
 }
 
 /// Render every sheet at full quality and send them to CUPS as one job.
@@ -380,9 +449,41 @@ pub fn run_job(job: &Job, progress: impl Fn(String)) -> Result<String, String> {
         [(p, _)] => files::file_name(p),
         items => format!("{} photos", items.len()),
     };
-    let res = submit(&job.dest, &job.options, job.copies, &title, &tmp);
+    let mut options = job.options.clone();
+    // Also ask CUPS itself for black & white, for printers that understand it
+    // (driverless printers have no driver option of their own for it).
+    if job.mono
+        && !options.iter().any(|(k, _)| k == "print-color-mode")
+        && supports_monochrome(&job.dest)
+    {
+        options.push(("print-color-mode".into(), "monochrome".into()));
+    }
+    let res = submit(&job.dest, &options, job.copies, &title, &tmp);
     let _ = std::fs::remove_file(&tmp);
     res.map(|m| format!("{n} sheet{} — {m}", if n == 1 { "" } else { "s" }))
+}
+
+/// Whether the printer accepts `print-color-mode=monochrome`.
+fn supports_monochrome(dest: &str) -> bool {
+    let base = dest.split('/').next().unwrap_or(dest);
+    run(
+        "ipptool",
+        &[
+            "-tv",
+            &format!("ipp://localhost/printers/{base}"),
+            "get-printer-attributes.test",
+        ],
+    )
+    .is_some_and(|out| monochrome_listed(&out))
+}
+
+/// Whether ipptool's printer attributes list monochrome among the colour modes.
+fn monochrome_listed(attrs: &str) -> bool {
+    attrs
+        .lines()
+        .find(|l| l.trim_start().starts_with("print-color-mode-supported "))
+        .and_then(|l| l.split_once("= "))
+        .is_some_and(|(_, v)| v.split(',').any(|x| x.trim() == "monochrome"))
 }
 
 /// All sheets of a job as a PDF, and the number of sheets.
@@ -396,7 +497,10 @@ pub fn render_pdf(job: &Job, progress: &impl Fn(String)) -> Result<(Vec<u8>, usi
         progress(format!("Preparing sheet {} of {n}…", i + 1));
         let full =
             files::load(path, None).map_err(|e| format!("{}: {e}", files::file_name(path)))?;
-        let photo = edit::render(&full.img, params);
+        let mut photo = edit::render(&full.img, params);
+        if job.mono {
+            greyscale(&mut photo);
+        }
         let mut canvas = RgbImage::from_pixel(pw, ph, image::Rgb([255, 255, 255]));
         draw_into(&mut canvas, &photo, cell, job.sheet.scale, job.sheet.orient);
         let mut jpeg = Vec::new();
@@ -637,6 +741,69 @@ mod tests {
     }
 
     #[test]
+    fn colour_options() {
+        let opt = |key: &str, values: &[&str], default: usize| PpdOption {
+            key: key.into(),
+            label: key.into(),
+            values: values.iter().map(|v| v.to_string()).collect(),
+            default,
+        };
+        // Epson ET-8500.
+        assert_eq!(
+            colour_option(&[
+                opt("PageSize", &["A4"], 0),
+                opt("Ink", &["COLOR", "MONO"], 0)
+            ]),
+            Some((1, 0, 1))
+        );
+        // Gutenprint / HP style, keeping the driver's default colour model.
+        assert_eq!(
+            colour_option(&[opt("ColorModel", &["Gray", "KGray", "RGB", "CMYK"], 3)]),
+            Some((0, 3, 0))
+        );
+        assert_eq!(
+            colour_option(&[opt("print-color-mode", &["monochrome", "color"], 1)]),
+            Some((0, 1, 0))
+        );
+        // No black & white value, or no colour option at all.
+        assert_eq!(
+            colour_option(&[opt("ColorModel", &["RGB", "CMYK"], 0)]),
+            None
+        );
+        assert_eq!(colour_option(&[opt("MediaType", &["PLAIN_HIGH"], 0)]), None);
+    }
+
+    #[test]
+    fn monochrome_support_is_read() {
+        let attrs = "        print-color-mode-default (keyword) = color\n        \
+                     print-color-mode-supported (1setOf keyword) = monochrome,color\n";
+        assert!(monochrome_listed(attrs));
+        assert!(!monochrome_listed(
+            "        print-color-mode-supported (keyword) = color\n"
+        ));
+        assert!(!monochrome_listed(""));
+    }
+
+    #[test]
+    fn black_and_white_photos_are_recognised() {
+        let grey = RgbaImage::from_fn(64, 64, |x, y| {
+            let v = (x * 4) as u8;
+            // JPEG noise of a point or two.
+            image::Rgba([v, v.saturating_add((y % 2) as u8), v, 255])
+        });
+        assert!(is_greyscale(&grey));
+        let mut colour = grey.clone();
+        for x in 0..64 {
+            for y in 0..8 {
+                colour.put_pixel(x, y, image::Rgba([200, 60, 40, 255]));
+            }
+        }
+        assert!(!is_greyscale(&colour));
+        greyscale(&mut colour);
+        assert!(is_greyscale(&colour));
+    }
+
+    #[test]
     fn printer_options_are_parsed() {
         let o = parse_options(
             "PageSize/Media Size: A4 *T4X6FULL Letter\nInputSlot/Paper Source: Auto *Cassette1\nEmpty/Nothing: \n",
@@ -700,6 +867,7 @@ mod tests {
             dest: String::new(),
             options: vec![],
             copies: 1,
+            mono: false,
         };
         let (pdf, n) = render_pdf(&job, &|_| {}).unwrap();
         assert_eq!(n, 3);

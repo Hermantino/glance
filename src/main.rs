@@ -129,6 +129,10 @@ struct Thumb {
     tex: TextureHandle,
     /// Edits the texture currently shows.
     shown: EditParams,
+    /// The photo is black & white.
+    bw: bool,
+    /// The photo in greys with these edits, for the black & white print preview.
+    grey: Option<(EditParams, TextureHandle)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -199,6 +203,10 @@ struct PrintUi {
     orient: Orient,
     margin: f32,
     copies: u32,
+    /// Black & white chosen by hand; None follows the photos.
+    mono: Option<bool>,
+    /// Every photo is black & white (as far as they're loaded).
+    photos_bw: bool,
     /// Sheet shown in the preview.
     page: usize,
     busy: bool,
@@ -582,10 +590,12 @@ impl App {
                         );
                         let tex = self.ctx.load_texture("thumb", ci, TEX);
                         Thumb {
+                            bw: print::is_greyscale(&img),
                             img,
                             full,
                             tex,
                             shown: EditParams::default(),
+                            grey: None,
                         }
                     });
                     self.thumbs.insert(path, t);
@@ -672,6 +682,30 @@ impl App {
             t.shown = params;
         }
         Some(t.tex.clone())
+    }
+
+    /// Like `preview_tex`, in greys (from the small preview).
+    fn preview_grey_tex(&mut self, path: &Path) -> Option<TextureHandle> {
+        let params = self.edits.get(path).copied().unwrap_or_default();
+        self.ensure_thumb(path);
+        let t = self.thumbs.get_mut(path)?.as_mut()?;
+        if let Some((q, tex)) = &t.grey
+            && *q == params
+        {
+            return Some(tex.clone());
+        }
+        let mut out = edit::render(&t.img, &params);
+        print::greyscale(&mut out);
+        let tex = self.ctx.load_texture(
+            "thumb-grey",
+            egui::ColorImage::from_rgba_unmultiplied(
+                [out.width() as usize, out.height() as usize],
+                out.as_raw(),
+            ),
+            TEX,
+        );
+        t.grey = Some((params, tex.clone()));
+        Some(tex)
     }
 
     fn toggle_queue(&mut self) {
@@ -812,6 +846,8 @@ impl App {
             orient: Orient::Auto,
             margin: 3.0,
             copies: 1,
+            mono: None,
+            photos_bw: false,
             page: 0,
             busy: false,
             progress: None,
@@ -1543,6 +1579,13 @@ impl App {
         let Some(mut pu) = self.printing.take() else {
             return;
         };
+        // Black & white by default when every photo is (colour until they're known).
+        pu.photos_bw = pu
+            .items
+            .iter()
+            .all(|p| matches!(self.thumbs.get(p), Some(Some(t)) if t.bw));
+        pu.sync_colour();
+        let mono = pu.is_mono();
         // Photo sizes and textures for the preview.
         let items: Vec<PreviewItem> = pu
             .items
@@ -1552,7 +1595,12 @@ impl App {
                 let px = self
                     .full_dims(p)
                     .map(|(w, h)| params.output_size(w as f32, h as f32));
-                (p.clone(), px, self.preview_tex(p))
+                let tex = if mono {
+                    self.preview_grey_tex(p)
+                } else {
+                    self.preview_tex(p)
+                };
+                (p.clone(), px, tex)
             })
             .collect();
         let mut close = false;
@@ -1640,6 +1688,22 @@ impl App {
                                     ui.end_row();
                                 }
                             }
+                            if !pu.opts.is_empty() {
+                                ui.label("Colour");
+                                ui.horizontal(|ui| {
+                                    let mut m = pu.is_mono();
+                                    let a = ui.selectable_value(&mut m, false, "Colour");
+                                    let b = ui.selectable_value(&mut m, true, "Black & white");
+                                    if a.clicked() || b.clicked() {
+                                        pu.mono = Some(m);
+                                        pu.sync_colour();
+                                    }
+                                    if pu.mono.is_none() {
+                                        ui.weak("matches the photo");
+                                    }
+                                });
+                                ui.end_row();
+                            }
 
                             ui.label("Scaling");
                             ui.vertical(|ui| {
@@ -1683,10 +1747,12 @@ impl App {
                             ui.end_row();
                         });
 
+                    let colour = print::colour_option(&pu.opts).map(|c| c.0);
                     let others: Vec<usize> = (0..pu.opts.len())
                         .filter(|&i| {
                             !["PageSize", "InputSlot", "MediaType"]
                                 .contains(&pu.opts[i].key.as_str())
+                                && Some(i) != colour
                         })
                         .collect();
                     if !others.is_empty() {
@@ -1764,6 +1830,7 @@ impl App {
                     .map(|(o, &s)| (o.key.clone(), o.values[s].clone()))
                     .collect(),
                 copies: pu.copies,
+                mono: pu.is_mono(),
             };
             let (tx, ctx2) = (self.tx.clone(), ctx.clone());
             std::thread::spawn(move || {
@@ -2146,6 +2213,17 @@ impl PrintUi {
         }
         self.state = state;
         self.loading = false;
+    }
+
+    fn is_mono(&self) -> bool {
+        self.mono.unwrap_or(self.photos_bw)
+    }
+
+    /// Set the printer's colour option to the colour or black & white choice.
+    fn sync_colour(&mut self) {
+        if let Some((i, colour, mono)) = print::colour_option(&self.opts) {
+            self.sel[i] = if self.is_mono() { mono } else { colour };
+        }
     }
 
     /// Why nothing can be printed, in words a user can act on.
