@@ -123,6 +123,8 @@ enum Msg {
     Thumb(PathBuf, Result<(RgbaImage, (u32, u32)), String>),
     /// The file chooser closed: what was picked, if anything.
     Picked(Option<PathBuf>),
+    /// No file chooser could be shown.
+    NoChooser,
 }
 
 /// Small preview of a photo (for the print queue and print preview of photos not loaded).
@@ -276,6 +278,8 @@ struct App {
     dnd_from: Option<Pos2>,
     /// The file chooser is open (it runs on its own thread).
     choosing: bool,
+    /// No file chooser could be shown: explain why Open did nothing.
+    no_chooser: bool,
 }
 
 impl App {
@@ -339,6 +343,7 @@ impl App {
             },
             dnd_from: None,
             choosing: false,
+            no_chooser: false,
         };
         app.go(idx);
         let (tx, ctx) = (app.tx.clone(), app.ctx.clone());
@@ -423,6 +428,7 @@ impl App {
         self.choosing = true;
         let (tx, ctx, dir) = (self.tx.clone(), self.ctx.clone(), self.dir.clone());
         std::thread::spawn(move || {
+            CHOOSER_FAILED.store(false, std::sync::atomic::Ordering::Relaxed);
             let d = rfd::FileDialog::new().set_directory(&dir);
             let picked = if folder {
                 d.set_title("Open a folder").pick_folder()
@@ -436,7 +442,12 @@ impl App {
                     .add_filter("Photos", &all)
                     .pick_file()
             };
-            let _ = tx.send(Msg::Picked(picked));
+            let failed = CHOOSER_FAILED.swap(false, std::sync::atomic::Ordering::Relaxed);
+            let _ = tx.send(if picked.is_none() && failed {
+                Msg::NoChooser
+            } else {
+                Msg::Picked(picked)
+            });
             ctx.request_repaint();
         });
     }
@@ -640,6 +651,10 @@ impl App {
                     {
                         p.ink = Some(levels);
                     }
+                }
+                Msg::NoChooser => {
+                    self.choosing = false;
+                    self.no_chooser = true;
                 }
                 Msg::Picked(p) => {
                     self.choosing = false;
@@ -1955,6 +1970,32 @@ impl App {
                 self.print_select_dest();
             }
         }
+    }
+
+    fn no_chooser_window(&mut self, ctx: &egui::Context) {
+        egui::Modal::new(egui::Id::unique("no-chooser")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading("No file chooser found");
+            ui.add_space(6.0);
+            ui.label(
+                "glance opens photos with your desktop's own file chooser, through \
+                 xdg-desktop-portal, but none answered.",
+            );
+            ui.add_space(4.0);
+            ui.label("Install one, for example:");
+            ui.code("xdg-desktop-portal-gtk");
+            ui.weak(
+                "(or xdg-desktop-portal-kde / -gnome on those desktops), then log out and back in.",
+            );
+            ui.add_space(4.0);
+            ui.label("Meanwhile, drop a photo or folder onto the glance window to open it.");
+            ui.add_space(8.0);
+            if ui.button("OK").clicked()
+                || ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter))
+            {
+                self.no_chooser = false;
+            }
+        });
     }
 
     fn prefs_window(&mut self, ctx: &egui::Context) {
@@ -3296,6 +3337,9 @@ impl eframe::App for App {
         }
         self.print_window(&ctx);
         self.raw_window(&ctx);
+        if self.no_chooser {
+            self.no_chooser_window(&ctx);
+        }
         if self.prefs_open {
             self.prefs_window(&ctx);
         }
@@ -3322,7 +3366,31 @@ Keys: Left/Right browse, E edit, P print, Space print queue, I details,
 F fullscreen, 0/1/2 zoom. More in the README:
 https://github.com/Hermantino/glance";
 
+/// rfd says only in its log that no file chooser could be shown: the desktop
+/// portal failed and so did its fallback, zenity. Otherwise it returns
+/// "nothing picked", just like a cancel.
+static CHOOSER_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct ChooserLog;
+
+impl log::Log for ChooserLog {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() == log::Level::Error && m.target().starts_with("rfd")
+    }
+
+    fn log(&self, r: &log::Record) {
+        if self.enabled(r.metadata()) && r.args().to_string().contains("zenity") {
+            CHOOSER_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn flush(&self) {}
+}
+
 fn main() -> eframe::Result {
+    if log::set_logger(&ChooserLog).is_ok() {
+        log::set_max_level(log::LevelFilter::Error);
+    }
     let mut start = None;
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
@@ -3368,6 +3436,22 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With no session bus and no zenity, picking a file must be reported as a
+    /// failure, not a cancel. Changes the environment, so it runs on its own:
+    /// `cargo test no_file_chooser_is_noticed -- --ignored`.
+    #[test]
+    #[ignore]
+    fn no_file_chooser_is_noticed() {
+        let _ = log::set_logger(&ChooserLog);
+        log::set_max_level(log::LevelFilter::Error);
+        unsafe {
+            std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+            std::env::set_var("PATH", "/nonexistent");
+        }
+        assert_eq!(rfd::FileDialog::new().pick_file(), None);
+        assert!(CHOOSER_FAILED.load(std::sync::atomic::Ordering::Relaxed));
+    }
 
     /// Folder with sample photos (JPEG and RAW) for the tests that need real files:
     /// `GLANCE_TEST_PHOTOS=/path/to/photos cargo test`. Those tests are skipped otherwise.

@@ -982,6 +982,7 @@ dependencies = [
  "image",
  "kamadak-exif",
  "libloading 0.9.1",
+ "log",
  "natord",
  "raw-window-handle",
  "rayon",
