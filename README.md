@@ -65,7 +65,7 @@ glance isn't meant to become yet another image editor or photo library manager. 
 
 | Browse | Edit | Print |
 |---|---|---|
-| ![Browsing with the details panel open](assets/screenshots/browse.png) | ![Editing: crop frame, rotation knobs and light sliders](assets/screenshots/edit.png) | ![Print dialog with preview, paper options and ink levels](assets/screenshots/print.png) |
+| ![Browsing with the details panel open](assets/screenshots/browse.png) | ![Editing: crop frame, rotation knobs and light sliders](assets/screenshots/edit.png) | ![Print dialog with preview, paper options, colour or black & white, and ink levels](assets/screenshots/print.png) |
 
 ## Keyboard shortcuts
 
