@@ -10,6 +10,7 @@ license=('MIT OR Apache-2.0')
 depends=('cups' 'gcc-libs' 'glibc' 'hicolor-icon-theme' 'libxkbcommon' 'vulkan-icd-loader' 'wayland')
 makedepends=('cargo')
 optdepends=(
+  'xdg-desktop-portal-gtk: file chooser for Open (or another portal backend, e.g. -kde, -gnome)'
   'libheif: open HEIC/HEIF/AVIF photos (e.g. Fujifilm .HIF)'
   'perl-image-exiftool: keep camera metadata when saving edited photos'
   'darktable: develop RAW files'

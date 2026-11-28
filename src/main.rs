@@ -60,6 +60,7 @@ const ICON_DROP: &str = "\u{E210}";
 const ICON_EYE: &str = "\u{E220}";
 const ICON_UNDO: &str = "\u{E08A}";
 const ICON_REDO: &str = "\u{E08C}";
+const ICON_OPEN: &str = "\u{E256}";
 
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -120,6 +121,8 @@ enum Msg {
     /// Options and status of one destination.
     PrinterOptions(String, Vec<PpdOption>, String),
     Thumb(PathBuf, Result<(RgbaImage, (u32, u32)), String>),
+    /// The file chooser closed: what was picked, if anything.
+    Picked(Option<PathBuf>),
 }
 
 /// Small preview of a photo (for the print queue and print preview of photos not loaded).
@@ -271,6 +274,8 @@ struct App {
     /// Where the drag out of the window started, to release egui's button there
     /// once it ends (the compositor never sends glance that release).
     dnd_from: Option<Pos2>,
+    /// The file chooser is open (it runs on its own thread).
+    choosing: bool,
 }
 
 impl App {
@@ -333,6 +338,7 @@ impl App {
                 }
             },
             dnd_from: None,
+            choosing: false,
         };
         app.go(idx);
         let (tx, ctx) = (app.tx.clone(), app.ctx.clone());
@@ -381,6 +387,59 @@ impl App {
     }
 
     // ---------------------------------------------------------------- loading
+
+    /// Show a photo (and browse its folder) or a folder, as if glance had been
+    /// started with it.
+    fn open_path(&mut self, p: PathBuf) {
+        if self.editing.is_some() || self.printing.is_some() {
+            return;
+        }
+        if p.is_file() && !files::is_supported(&p) {
+            self.set_status(format!("glance can't open {}", files::file_name(&p)));
+            return;
+        }
+        if !p.exists() {
+            self.set_status(format!("{} no longer exists", files::display_path(&p)));
+            return;
+        }
+        let (dir, list, idx) = resolve_start(Some(p));
+        self.dir = dir;
+        self.files = list;
+        self.direction = 1;
+        // Not next to the old position, so `go` doesn't take it for a step back.
+        self.idx = usize::MAX / 2;
+        self.go(idx);
+        if self.files.is_empty() {
+            self.cache.clear();
+            self.idx = 0;
+        }
+    }
+
+    /// Ask the desktop's file chooser for a photo, or a folder.
+    fn choose(&mut self, folder: bool) {
+        if self.choosing {
+            return;
+        }
+        self.choosing = true;
+        let (tx, ctx, dir) = (self.tx.clone(), self.ctx.clone(), self.dir.clone());
+        std::thread::spawn(move || {
+            let d = rfd::FileDialog::new().set_directory(&dir);
+            let picked = if folder {
+                d.set_title("Open a folder").pick_folder()
+            } else {
+                // Upper case too: the portal's patterns are case-sensitive.
+                let lower = [files::IMAGE_EXTS, files::RAW_EXTS, files::HEIF_EXTS].concat();
+                let upper: Vec<String> = lower.iter().map(|e| e.to_uppercase()).collect();
+                let mut all: Vec<&str> = lower.clone();
+                all.extend(upper.iter().map(String::as_str));
+                d.set_title("Open a photo")
+                    .add_filter("Photos", &all)
+                    .pick_file()
+            };
+            let _ = tx.send(Msg::Picked(picked));
+            ctx.request_repaint();
+        });
+    }
 
     fn go(&mut self, idx: usize) {
         if self.files.is_empty() {
@@ -580,6 +639,12 @@ impl App {
                         && p.dests.get(p.dest) == Some(&dest)
                     {
                         p.ink = Some(levels);
+                    }
+                }
+                Msg::Picked(p) => {
+                    self.choosing = false;
+                    if let Some(p) = p {
+                        self.open_path(p);
                     }
                 }
                 Msg::Thumb(path, res) => {
@@ -935,6 +1000,15 @@ impl App {
             return;
         }
         let n = self.files.len();
+        let (open_folder, open) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::O),
+                i.consume_key(egui::Modifiers::COMMAND, Key::O),
+            )
+        });
+        if open || open_folder {
+            self.choose(open_folder);
+        }
         let space = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Space));
         let (next, prev, home, end, e, p, f, esc, zero, q, info_key, z100, z200) = ctx.input(|i| {
             (
@@ -1020,6 +1094,18 @@ impl App {
                     .color(theme::accent()),
             );
             ui.separator();
+            ui.menu_button(ICON_OPEN, |ui| {
+                if ui.button("Photo…  (Ctrl+O)").clicked() {
+                    self.choose(false);
+                    ui.close();
+                }
+                if ui.button("Folder…  (Ctrl+Shift+O)").clicked() {
+                    self.choose(true);
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text("Open a photo or folder");
             let n = self.files.len();
             if ui
                 .button(ICON_PREV)
@@ -1301,10 +1387,30 @@ impl App {
         painter.rect_filled(rect, 0.0, theme::image_bg());
         let Some(path) = self.current().cloned() else {
             painter.text(
-                rect.center(),
+                rect.center() - Vec2::new(0.0, 30.0),
                 Align2::CENTER_CENTER,
                 format!("No photos in {}", files::display_path(&self.dir)),
                 FontId::proportional(18.0),
+                Color32::GRAY,
+            );
+            let b = Rect::from_center_size(
+                rect.center() + Vec2::new(0.0, 14.0),
+                Vec2::new(220.0, 32.0),
+            );
+            if ui
+                .put(
+                    b,
+                    egui::Button::new(format!("{ICON_OPEN} Open a photo or folder…")),
+                )
+                .clicked()
+            {
+                self.choose(false);
+            }
+            painter.text(
+                rect.center() + Vec2::new(0.0, 50.0),
+                Align2::CENTER_CENTER,
+                "or drop one here",
+                FontId::proportional(13.0),
                 Color32::GRAY,
             );
             return;
@@ -3161,6 +3267,20 @@ impl eframe::App for App {
             self.edit_ui(ui);
         } else {
             self.keys_browse(&ctx);
+            // On Wayland glance takes drops itself; elsewhere winit hands them over.
+            let dropped = self
+                .dnd
+                .as_ref()
+                .and_then(|d| d.take_dropped())
+                .or_else(|| {
+                    ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()))
+                });
+            // A photo dragged out of glance and let go over its own window opens nothing new.
+            if let Some(p) = dropped
+                && Some(&p) != self.current()
+            {
+                self.open_path(p);
+            }
             egui::Panel::top("top").show(ui, |ui| self.toolbar(ui));
             egui::Panel::bottom("status").show(ui, |ui| self.statusbar(ui));
             if self.info_open {

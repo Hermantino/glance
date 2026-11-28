@@ -1,15 +1,20 @@
 //! Dragging the shown photo out of glance, onto a file manager (which copies
-//! it) or a terminal (which types its path).
+//! it) or a terminal (which types its path), and dropping a photo or folder
+//! onto glance to open it.
 //!
 //! winit can receive drops but can't start a drag, so on Wayland glance talks
 //! to the compositor itself: it opens its own event queue on winit's
 //! connection, watches its own `wl_pointer` for the serial of the button press
 //! that starts the drag, and offers the file as `text/uri-list` from a
-//! `wl_data_source`. X11 isn't supported yet; [`Dnd::new`] returns `None` there.
+//! `wl_data_source`. Drops work the other way round: winit doesn't take them
+//! on Wayland, so glance accepts `text/uri-list` offers on its own data device.
+//! X11 isn't handled here; [`Dnd::new`] returns `None` there (and winit
+//! delivers drops itself).
 
-use std::io::Write;
+use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
@@ -17,7 +22,7 @@ use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use wayland_client::backend::{Backend, ObjectId};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
-use wayland_client::protocol::wl_data_offer::WlDataOffer;
+use wayland_client::protocol::wl_data_offer::{self, WlDataOffer};
 use wayland_client::protocol::wl_pointer::{self, WlPointer};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -39,6 +44,10 @@ struct Shared {
     icon: Option<(WlSurface, WlBuffer)>,
     /// A drag just ended (dropped or cancelled) and the UI hasn't been told yet.
     ended: bool,
+    /// glance's own drag is under way (so it isn't dropped back onto glance).
+    dragging: bool,
+    /// A file dropped onto the window, for the UI to open.
+    dropped: Option<PathBuf>,
 }
 
 /// State of the event thread.
@@ -46,9 +55,11 @@ struct State {
     shared: Arc<Mutex<Shared>>,
     ctx: egui::Context,
     pointer: Option<WlPointer>,
-    /// Data offers the compositor gives every client (clipboard, drags over
-    /// the window). glance never reads them, so they're just destroyed.
-    offers: Vec<WlDataOffer>,
+    /// Data offers announced but not yet used for a drag or the clipboard,
+    /// with the formats each one offers.
+    offers: HashMap<ObjectId, (WlDataOffer, Vec<String>)>,
+    /// The drag over the window, and whether glance accepted it.
+    drag: Option<(WlDataOffer, bool)>,
 }
 
 pub struct Dnd {
@@ -103,7 +114,8 @@ impl Dnd {
             shared: shared.clone(),
             ctx: ctx.clone(),
             pointer: None,
-            offers: Vec::new(),
+            offers: HashMap::new(),
+            drag: None,
         };
         // Learn the seat's capabilities (and so get the pointer) before returning.
         queue.roundtrip(&mut state).ok()?;
@@ -155,8 +167,14 @@ impl Dnd {
         );
         sh.icon = icon;
         sh.ended = false;
+        sh.dragging = true;
         drop(sh);
         self.conn.flush().is_ok()
+    }
+
+    /// A photo or folder dropped onto the window since the last call.
+    pub fn take_dropped(&self) -> Option<PathBuf> {
+        self.shared.lock().unwrap().dropped.take()
     }
 
     /// True once after each drag ends.
@@ -272,6 +290,71 @@ fn file_uri(path: &Path) -> String {
     uri
 }
 
+/// The first local file in a `text/uri-list`.
+fn first_path(list: &str) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    list.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .find_map(|uri| {
+            let rest = uri.strip_prefix("file://")?;
+            // file:///path or file://localhost/path
+            let path = rest.strip_prefix("localhost").unwrap_or(rest);
+            if !path.starts_with('/') {
+                return None;
+            }
+            let b = path.as_bytes();
+            let mut out = Vec::with_capacity(b.len());
+            let mut i = 0;
+            while i < b.len() {
+                let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+                if b[i] == b'%'
+                    && let (Some(h), Some(l)) = (
+                        b.get(i + 1).copied().and_then(hex),
+                        b.get(i + 2).copied().and_then(hex),
+                    )
+                {
+                    out.push(h * 16 + l);
+                    i += 3;
+                } else {
+                    out.push(b[i]);
+                    i += 1;
+                }
+            }
+            Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
+        })
+}
+
+/// Read what was dropped (on its own thread: the sender may be glance itself,
+/// whose event thread must stay free to answer), then tell the UI.
+fn receive_drop(
+    offer: WlDataOffer,
+    conn: Connection,
+    shared: Arc<Mutex<Shared>>,
+    ctx: egui::Context,
+) {
+    let Ok((r, w)) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC) else {
+        offer.destroy();
+        return;
+    };
+    offer.receive(URI_LIST.into(), w.as_fd());
+    let _ = conn.flush();
+    drop(w);
+    std::thread::spawn(move || {
+        let mut list = String::new();
+        let ok = std::fs::File::from(r).read_to_string(&mut list).is_ok();
+        if offer.version() >= 3 {
+            offer.finish();
+        }
+        offer.destroy();
+        let _ = conn.flush();
+        if ok && let Some(p) = first_path(&list) {
+            shared.lock().unwrap().dropped = Some(p);
+            ctx.request_repaint();
+        }
+    });
+}
+
 impl State {
     fn end_drag(&mut self, source: &WlDataSource) {
         source.destroy();
@@ -281,6 +364,7 @@ impl State {
             buffer.destroy();
         }
         sh.ended = true;
+        sh.dragging = false;
         drop(sh);
         self.ctx.request_repaint();
     }
@@ -352,15 +436,48 @@ impl Dispatch<WlDataDevice, ()> for State {
         _: &WlDataDevice,
         event: wl_data_device::Event,
         _: &(),
-        _: &Connection,
+        conn: &Connection,
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_data_device::Event::DataOffer { id } => state.offers.push(id),
-            wl_data_device::Event::Selection { .. }
-            | wl_data_device::Event::Leave
-            | wl_data_device::Event::Drop => {
-                for o in state.offers.drain(..) {
+            wl_data_device::Event::DataOffer { id } => {
+                state.offers.insert(id.id(), (id, Vec::new()));
+            }
+            wl_data_device::Event::Enter { serial, id, .. } => {
+                if let Some((o, _)) = state.drag.take() {
+                    o.destroy();
+                }
+                let Some((offer, mimes)) = id.and_then(|o| state.offers.remove(&o.id())) else {
+                    return;
+                };
+                let own = state.shared.lock().unwrap().dragging;
+                let ok = !own && mimes.iter().any(|m| m == URI_LIST);
+                offer.accept(serial, ok.then(|| URI_LIST.to_string()));
+                if offer.version() >= 3 {
+                    let a = if ok {
+                        DndAction::Copy
+                    } else {
+                        DndAction::empty()
+                    };
+                    offer.set_actions(a, a);
+                }
+                state.drag = Some((offer, ok));
+            }
+            wl_data_device::Event::Leave => {
+                if let Some((o, _)) = state.drag.take() {
+                    o.destroy();
+                }
+            }
+            wl_data_device::Event::Drop => match state.drag.take() {
+                Some((o, true)) => {
+                    receive_drop(o, conn.clone(), state.shared.clone(), state.ctx.clone())
+                }
+                Some((o, false)) => o.destroy(),
+                None => {}
+            },
+            // The clipboard: glance never reads it.
+            wl_data_device::Event::Selection { id } => {
+                if let Some((o, _)) = id.and_then(|o| state.offers.remove(&o.id())) {
                     o.destroy();
                 }
             }
@@ -396,7 +513,23 @@ impl Dispatch<WlDataSource, String> for State {
     }
 }
 
-delegate_noop!(State: ignore WlDataOffer);
+impl Dispatch<WlDataOffer, ()> for State {
+    fn event(
+        state: &mut Self,
+        offer: &WlDataOffer,
+        event: wl_data_offer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_data_offer::Event::Offer { mime_type } = event
+            && let Some((_, mimes)) = state.offers.get_mut(&offer.id())
+        {
+            mimes.push(mime_type);
+        }
+    }
+}
+
 delegate_noop!(State: ignore WlCompositor);
 delegate_noop!(State: ignore WlSurface);
 delegate_noop!(State: ignore WlShm);
@@ -407,6 +540,24 @@ delegate_noop!(State: WlDataDeviceManager);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_uri_lists_are_read() {
+        assert_eq!(
+            first_path(
+                "# from a file manager\r\nfile:///photos/%C3%89t%C3%A9%202026/IMG%20%231.jpg\r\n"
+            ),
+            Some(PathBuf::from("/photos/Été 2026/IMG #1.jpg"))
+        );
+        assert_eq!(
+            first_path("https://example.com/a.jpg\nfile://localhost/tmp/b.jpg\n"),
+            Some(PathBuf::from("/tmp/b.jpg"))
+        );
+        assert_eq!(first_path("file://otherhost/c.jpg"), None);
+        assert_eq!(first_path(""), None);
+        let p = Path::new("/photos/Été 2026/IMG #1.jpg");
+        assert_eq!(first_path(&file_uri(p)), Some(p.to_path_buf()));
+    }
 
     #[test]
     fn uri_escapes_spaces_and_unicode() {

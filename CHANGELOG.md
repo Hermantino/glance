@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 - Print in colour or black & white, right in the print dialog. Black & white photos are recognised and printed in black & white by default, and the preview shows the photo the way it will print. Uses the printer's own black & white setting when it has one (e.g. Epson's black-ink-only mode), and asks CUPS for monochrome on printers that support it.
+- Open a photo or folder from inside glance: the Open button in the toolbar (Ctrl+O for a photo, Ctrl+Shift+O for a folder) uses the desktop's own file chooser, and a photo or folder dropped onto the window opens too. An empty window shows an Open button.
 
 ## [0.1.4] - 2026-11-21
 
