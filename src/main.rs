@@ -108,8 +108,8 @@ enum Slot {
 enum Msg {
     Loaded(PathBuf, Result<Entry, String>),
     Edited(PathBuf, EditParams, TextureHandle),
-    /// Source, and (written file, whether its camera info was kept).
-    Saved(PathBuf, Result<(PathBuf, bool), String>),
+    /// Source, the edits saved, and (written file, whether its camera info was kept).
+    Saved(PathBuf, EditParams, Result<(PathBuf, bool), String>),
     Printed(Result<String, String>),
     PrintProgress(String),
     FullRes(PathBuf, EditParams, Result<TextureHandle, String>),
@@ -125,6 +125,8 @@ enum Msg {
     Picked(Option<PathBuf>),
     /// No file chooser could be shown.
     NoChooser,
+    /// A fresh listing of a folder.
+    Listed(PathBuf, Vec<PathBuf>),
 }
 
 /// Small preview of a photo (for the print queue and print preview of photos not loaded).
@@ -280,6 +282,18 @@ struct App {
     choosing: bool,
     /// No file chooser could be shown: explain why Open did nothing.
     no_chooser: bool,
+    /// Edits last saved as a copy, per photo (the photo itself still has
+    /// them as edits, but they aren't lost when glance quits).
+    saved: HashMap<PathBuf, EditParams>,
+    /// Asking whether to quit and lose unsaved edits.
+    quit_prompt: bool,
+    /// Quitting was confirmed: don't ask again.
+    quit_confirmed: bool,
+    /// Quit once the save or print under way has finished.
+    close_when_idle: bool,
+    /// When glance started (the folder was just read: no need to read it
+    /// again when the window first gets focus).
+    started: Instant,
 }
 
 impl App {
@@ -344,6 +358,11 @@ impl App {
             dnd_from: None,
             choosing: false,
             no_chooser: false,
+            started: Instant::now(),
+            saved: HashMap::new(),
+            quit_prompt: false,
+            quit_confirmed: false,
+            close_when_idle: false,
         };
         app.go(idx);
         let (tx, ctx) = (app.tx.clone(), app.ctx.clone());
@@ -374,6 +393,21 @@ impl App {
             }
         });
         app
+    }
+
+    /// Photos whose edits would be lost by quitting now, by file name.
+    fn unsaved_names(&self) -> Vec<String> {
+        let mut paths = unsaved_edits(&self.edits, &self.saved);
+        // The photo being edited, if it was changed since Edit was opened.
+        if let Some(st) = &self.editing
+            && st.committed_params() != self.edits.get(&st.path).copied().unwrap_or_default()
+            && !paths.contains(&&st.path)
+        {
+            paths.push(&st.path);
+        }
+        let mut names: Vec<String> = paths.iter().map(|p| files::file_name(p)).collect();
+        names.sort_by(|a, b| natord::compare_ignore_case(a, b));
+        names
     }
 
     fn current(&self) -> Option<&PathBuf> {
@@ -473,6 +507,15 @@ impl App {
         }
         self.zoom_changed = None;
         self.full_arrived = None;
+        self.update_cache_window();
+    }
+
+    /// Load the photos around the current one, and free those further away.
+    fn update_cache_window(&mut self) {
+        let n = self.files.len();
+        if n == 0 {
+            return;
+        }
         // Current first, then the next ones in the direction you're browsing,
         // then one behind (photos already seen stay cached up to KEEP behind).
         let step = |d: usize, dir: isize| {
@@ -540,15 +583,55 @@ impl App {
         });
     }
 
-    fn reload_dir(&mut self, select: Option<PathBuf>) {
-        let keep = select.or_else(|| self.current().cloned());
-        self.files = files::list_dir(&self.dir);
-        if let Some(p) = keep
-            && let Some(i) = self.files.iter().position(|f| *f == p)
-        {
-            self.idx = i;
+    /// Read the folder again now (after a save, for the new copy).
+    fn reload_dir(&mut self) {
+        let list = files::list_dir(&self.dir);
+        self.apply_listing(list);
+    }
+
+    /// Read the folder again in the background, to pick up photos added or
+    /// removed by other apps (a darktable export, an SD card import).
+    fn reload_dir_in_background(&mut self) {
+        let (tx, ctx, dir) = (self.tx.clone(), self.ctx.clone(), self.dir.clone());
+        std::thread::spawn(move || {
+            let list = files::list_dir(&dir);
+            let _ = tx.send(Msg::Listed(dir, list));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Use a fresh listing of the folder. The photo on screen stays (with its
+    /// zoom) if it's still there; otherwise the one that took its place is shown.
+    fn apply_listing(&mut self, list: Vec<PathBuf>) {
+        if list == self.files {
+            return;
         }
-        self.go(self.idx);
+        let before: std::collections::HashSet<&PathBuf> = self.files.iter().collect();
+        let added = list.iter().filter(|p| !before.contains(p)).count();
+        let idx = position_after_reload(&list, self.current().map(|p| p.as_path()), self.idx);
+        let same_photo = list.get(idx) == self.current();
+        self.files = list;
+        if self.files.is_empty() {
+            self.cache.clear();
+            self.idx = 0;
+        } else if same_photo {
+            self.idx = idx;
+            self.update_cache_window();
+        } else {
+            self.idx = idx;
+            self.go(idx);
+        }
+        if added > 0
+            && self
+                .status
+                .as_ref()
+                .is_none_or(|(_, t)| t.elapsed() > Duration::from_secs(2))
+        {
+            self.set_status(match added {
+                1 => "1 new photo in this folder".to_string(),
+                n => format!("{n} new photos in this folder"),
+            });
+        }
     }
 
     fn handle_messages(&mut self) {
@@ -574,11 +657,19 @@ impl App {
                         self.edited_tex.insert(path, (params, tex));
                     }
                 }
-                Msg::Saved(src, res) => {
+                Msg::Saved(src, params, res) => {
                     self.busy_saving = false;
+                    if self.close_when_idle {
+                        // Quit was asked for while saving: now it can go ahead.
+                        self.close_when_idle = false;
+                        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
                     match res {
                         Ok((dst, meta)) => {
-                            if dst == src {
+                            if dst != src {
+                                // Saved as a copy: these edits are safe on disk.
+                                self.saved.insert(src.clone(), params);
+                            } else {
                                 // The edits are now baked into the file itself:
                                 // forget everything made from the old pixels.
                                 self.edits.remove(&src);
@@ -588,6 +679,8 @@ impl App {
                                 if self.fullres.as_ref().is_some_and(|f| f.0 == src) {
                                     self.fullres = None;
                                 }
+                                // Load the new version if it's in view.
+                                self.update_cache_window();
                             }
                             let name = files::file_name(&dst);
                             if meta {
@@ -600,7 +693,7 @@ impl App {
                                 // e.g. BMP, which can't hold camera info.
                                 self.set_status(format!("Saved {name}, without camera info"));
                             }
-                            self.reload_dir(Some(src));
+                            self.reload_dir();
                         }
                         Err(e) => self.set_status(format!("Save failed: {e}")),
                     }
@@ -609,8 +702,14 @@ impl App {
                     Ok(m) => {
                         self.printing = None;
                         self.set_status(format!("Sent to printer: {m}"));
+                        if self.close_when_idle {
+                            self.close_when_idle = false;
+                            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
                     }
                     Err(e) => {
+                        // Stay open so the problem can be read.
+                        self.close_when_idle = false;
                         if let Some(p) = &mut self.printing {
                             p.busy = false;
                             p.progress = None;
@@ -650,6 +749,11 @@ impl App {
                         && p.dests.get(p.dest) == Some(&dest)
                     {
                         p.ink = Some(levels);
+                    }
+                }
+                Msg::Listed(dir, list) => {
+                    if dir == self.dir {
+                        self.apply_listing(list);
                     }
                 }
                 Msg::NoChooser => {
@@ -875,16 +979,17 @@ impl App {
             self.set_status("Still saving the previous photo…");
             return;
         }
-        let mode = if files::read_only_format(&path) {
-            SaveMode::Copy
-        } else {
-            self.config.save_mode
-        };
-        let quality = self.config.jpeg_quality;
+        let (chosen, quality) = (self.config.save_mode, self.config.jpeg_quality);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         self.busy_saving = true;
         self.set_status("Saving…");
         std::thread::spawn(move || {
+            // (Looks inside the file for 16-bit TIFF/PNG, so not on the UI thread.)
+            let mode = if files::read_only_format(&path) {
+                SaveMode::Copy
+            } else {
+                chosen
+            };
             let res = (|| {
                 let full = files::load(&path, None)?;
                 let out = edit::render(&full.img, &params);
@@ -901,7 +1006,7 @@ impl App {
                 let meta = files::write_image(&out, &dst, quality, Some(&path))?;
                 Ok((dst, meta))
             })();
-            let _ = tx.send(Msg::Saved(path, res));
+            let _ = tx.send(Msg::Saved(path, params, res));
             ctx.request_repaint();
         });
     }
@@ -1011,7 +1116,12 @@ impl App {
     // ---------------------------------------------------------------- UI: browse
 
     fn keys_browse(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.printing.is_some() || self.raw_prompt.is_some() {
+        if ctx.egui_wants_keyboard_input()
+            || self.printing.is_some()
+            || self.raw_prompt.is_some()
+            || self.quit_prompt
+            || self.no_chooser
+        {
             return;
         }
         let n = self.files.len();
@@ -1025,6 +1135,9 @@ impl App {
             self.choose(open_folder);
         }
         let space = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Space));
+        if ctx.input(|i| i.key_pressed(Key::F5)) {
+            self.reload_dir_in_background();
+        }
         let (next, prev, home, end, e, p, f, esc, zero, q, info_key, z100, z200) = ctx.input(|i| {
             (
                 i.key_pressed(Key::ArrowRight)
@@ -1972,6 +2085,44 @@ impl App {
         }
     }
 
+    fn quit_window(&mut self, ctx: &egui::Context) {
+        let names = self.unsaved_names();
+        if names.is_empty() {
+            self.quit_prompt = false;
+            return;
+        }
+        let list = match names.len() {
+            1 => names[0].clone(),
+            2..=4 => names.join(", "),
+            n => format!("{} and {} more", names[..3].join(", "), n - 3),
+        };
+        let (mut quit, mut stay) = (false, false);
+        egui::Modal::new(egui::Id::unique("quit")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading("Unsaved edits");
+            ui.add_space(6.0);
+            ui.label(if names.len() == 1 {
+                format!("1 photo has unsaved edits: {list}.")
+            } else {
+                format!("{} photos have unsaved edits: {list}.", names.len())
+            });
+            ui.label("If you quit now, these edits are lost.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                quit = ui.button("Quit and lose the edits").clicked();
+                stay = ui.button("Cancel").clicked();
+            });
+            stay |= ui.input(|i| i.key_pressed(Key::Escape));
+        });
+        if quit {
+            self.quit_confirmed = true;
+            self.quit_prompt = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if stay {
+            self.quit_prompt = false;
+        }
+    }
+
     fn no_chooser_window(&mut self, ctx: &egui::Context) {
         egui::Modal::new(egui::Id::unique("no-chooser")).show(ctx, |ui| {
             ui.set_width(420.0);
@@ -2028,7 +2179,7 @@ impl App {
                         "Overwrite the original",
                     )
                     .changed();
-                ui.weak("RAW and HEIC files are always saved as a JPEG copy.");
+                ui.weak("RAW, HEIC and 16-bit TIFF/PNG files are always saved as a JPEG copy.");
                 if heic::available() {
                     ui.weak("HEIC / HEIF / AVIF support: on (libheif found).");
                 } else {
@@ -3042,6 +3193,26 @@ impl EditState {
     }
 }
 
+/// Photos with edits that are neither saved over the photo nor saved as a copy.
+fn unsaved_edits<'a>(
+    edits: &'a HashMap<PathBuf, EditParams>,
+    saved: &HashMap<PathBuf, EditParams>,
+) -> Vec<&'a PathBuf> {
+    edits
+        .iter()
+        .filter(|(p, e)| saved.get(*p) != Some(e))
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// Where the photo that was on screen is in a fresh listing of its folder:
+/// its new place, or, if it's gone, the photo that took its place.
+fn position_after_reload(list: &[PathBuf], shown: Option<&Path>, old_idx: usize) -> usize {
+    shown
+        .and_then(|p| list.iter().position(|f| f == p))
+        .unwrap_or_else(|| old_idx.min(list.len().saturating_sub(1)))
+}
+
 fn resolve_start(start: Option<PathBuf>) -> (PathBuf, Vec<PathBuf>, usize) {
     let start = start.map(|p| std::fs::canonicalize(&p).unwrap_or(p));
     match start {
@@ -3130,7 +3301,7 @@ impl App {
             return;
         }
         // GLANCE_DEMO=show:<screen>: open one screen and stay there, for
-        // screenshots and checking dialogs (info, edit, print, prefs, queue).
+        // screenshots and checking dialogs (info, edit, print, prefs, queue, quit).
         if let Some(what) = mode.strip_prefix("show:") {
             let t = self.demo.0.elapsed().as_secs_f32();
             if self.demo.1 == 0 && t > 0.8 && self.current_entry().is_some() {
@@ -3157,6 +3328,18 @@ impl App {
                         if let Some(p) = self.current().cloned() {
                             self.open_print(vec![p]);
                         }
+                    }
+                    // Quit with an unsaved edit: glance asks first.
+                    "quit" => {
+                        if let Some(p) = self.current().cloned() {
+                            let e = EditParams {
+                                exposure: 0.3,
+                                ..Default::default()
+                            };
+                            self.edits.insert(p.clone(), e);
+                            self.render_edited(p);
+                        }
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                     _ => {}
                 }
@@ -3263,6 +3446,42 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Runs even while the window is hidden or minimised (when `ui` doesn't),
+        // so no close slips past.
+
+        // Back in glance (say, after exporting from darktable): pick up new
+        // photos. Watched as an event: while glance's window is hidden, it may
+        // not run at all, so it can't count on seeing itself lose focus.
+        let refocused = ctx.input(|i| {
+            i.raw
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::WindowFocused(true)))
+        });
+        if refocused && self.started.elapsed() > Duration::from_secs(1) {
+            self.reload_dir_in_background();
+        }
+
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        let printing = self.printing.as_ref().is_some_and(|p| p.busy);
+        if self.busy_saving || printing {
+            // Let the save or print finish first: stopping it halfway loses it.
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_when_idle = true;
+            self.set_status(if printing {
+                "Finishing the print job, then glance quits…"
+            } else {
+                "Finishing the save, then glance quits…"
+            });
+        } else if !self.quit_confirmed && !self.unsaved_names().is_empty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit_prompt = true;
+        }
+    }
+
     fn on_exit(&mut self) {
         // Free glance's Wayland objects while winit's connection still exists.
         self.dnd = None;
@@ -3346,6 +3565,9 @@ impl eframe::App for App {
         self.raw_window(&ctx);
         if self.no_chooser {
             self.no_chooser_window(&ctx);
+        }
+        if self.quit_prompt {
+            self.quit_window(&ctx);
         }
         if self.prefs_open {
             self.prefs_window(&ctx);
@@ -3583,6 +3805,52 @@ mod tests {
         assert!(p.rect_inside([0.0, 0.0, pw, ph]));
         assert!(!p.rect_inside([0.0, 0.0, pw + 0.05, ph]));
         assert!(!p.rect_inside([-0.05, 0.0, pw, ph]));
+    }
+
+    /// Edits saved as a copy aren't lost by quitting; changing them again is.
+    #[test]
+    fn unsaved_edits_are_those_not_saved_as_they_are() {
+        let e = |exposure: f32| EditParams {
+            exposure,
+            ..Default::default()
+        };
+        let (a, b) = (PathBuf::from("/p/a.jpg"), PathBuf::from("/p/b.jpg"));
+        let mut edits = HashMap::from([(a.clone(), e(0.5)), (b.clone(), e(1.0))]);
+        let mut saved = HashMap::new();
+        let unsaved = |edits: &HashMap<_, _>, saved: &HashMap<_, _>| {
+            let mut v: Vec<PathBuf> = unsaved_edits(edits, saved).into_iter().cloned().collect();
+            v.sort();
+            v
+        };
+        assert_eq!(unsaved(&edits, &saved), [a.clone(), b.clone()]);
+        saved.insert(a.clone(), e(0.5));
+        assert_eq!(
+            unsaved(&edits, &saved),
+            std::slice::from_ref(&b),
+            "a was saved as a copy"
+        );
+        edits.insert(a.clone(), e(0.7));
+        assert_eq!(unsaved(&edits, &saved), [a, b], "a changed after its save");
+    }
+
+    /// After the folder is read again, the photo on screen stays on screen; if it
+    /// was deleted, the one that took its place is shown.
+    #[test]
+    fn reload_keeps_the_photo_on_screen() {
+        let l = |names: &[&str]| -> Vec<PathBuf> { names.iter().map(PathBuf::from).collect() };
+        let shown = Path::new("c");
+        // New photos before it: it moves along.
+        assert_eq!(
+            position_after_reload(&l(&["a", "b", "b2", "c"]), Some(shown), 2),
+            3
+        );
+        // Deleted: the next one, or the last if it was the last.
+        assert_eq!(
+            position_after_reload(&l(&["a", "b", "d"]), Some(shown), 2),
+            2
+        );
+        assert_eq!(position_after_reload(&l(&["a", "b"]), Some(shown), 2), 1);
+        assert_eq!(position_after_reload(&[], Some(shown), 2), 0);
     }
 
     #[test]

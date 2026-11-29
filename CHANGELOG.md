@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- glance asks before quitting when photos have unsaved edits. If a save or print is still under way, it finishes first, then glance quits.
+- New photos in the folder (a darktable export, an SD card import) show up when you come back to the glance window, or press F5. The photo you're viewing stays on screen, zoom included.
+
+### Fixed
+- Edits to a 16-bit TIFF or PNG (e.g. a darktable export) are saved as a JPEG copy. "Overwrite" used to replace the photo with an 8-bit version.
+- Saved TIFFs no longer get an extra transparency channel that other apps warn about.
+- After saving, glance no longer jumps back to the saved photo if you've browsed on meanwhile.
+- Browsing quickly through HEIF photos (Fujifilm `.HIF`, iPhone `.HEIC`) skips the ones you've already passed instead of decoding each one.
+
 ## [0.1.5] - 2026-11-28
 
 ### Added

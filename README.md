@@ -55,8 +55,8 @@ glance isn't meant to become yet another image editor or photo library manager. 
 - **RAW files show the camera's embedded preview**, not a developed image. Some cameras embed a small one.
 - **One photo per sheet** for now ([#1](https://github.com/Hermantino/glance/issues/1)).
 - **Printing is tested on one printer**, an Epson ET-8500. Other printers should work through CUPS, but paper sizes and types may show raw driver names, and glance tells you when it doesn't recognise a paper size. Reports are very welcome ([#5](https://github.com/Hermantino/glance/issues/5)).
-- **Editing works in 8 bits per channel.** A 16-bit TIFF or PNG is saved as 8-bit.
-- **Edits last until you quit** unless you save them.
+- **Editing works in 8 bits per channel.** So edits to a 16-bit TIFF or PNG are saved as a JPEG copy, never over the original.
+- **Edits last until you quit** unless you save them. glance asks before quitting with unsaved edits.
 - **Dragging a photo out of glance works on Wayland only**; X11 support is planned. Dropping photos onto glance works on both.
 - **"Overwrite, keep the original"** tells photos apart by when they were taken. If a different file with the same name and no capture date (a screenshot, a scan) replaces one that was already backed up, its original isn't backed up again. The default, saving a copy, never touches originals.
 - The ready-made download is for x86_64 only.
@@ -81,6 +81,7 @@ glance isn't meant to become yet another image editor or photo library manager. 
 | I | Photo details |
 | F or F11 | Fullscreen (Esc leaves it) |
 | 0 / 1 / 2 | Zoom: fit / 100% (actual pixels) / 200% (also from the zoom readout in the status bar) |
+| F5 | Read the folder again (glance also does this whenever you come back to its window) |
 | Q | Quit |
 | **In Edit** | |
 | Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) | Undo / redo |

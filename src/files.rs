@@ -25,9 +25,24 @@ pub fn is_heif(p: &Path) -> bool {
     HEIF_EXTS.contains(&ext(p).as_str())
 }
 
-/// Formats glance can open but not write back: edits are saved as a JPEG copy.
+/// Photos glance can open but not write back without losing something: edits
+/// are saved as a JPEG copy. RAW and HEIF can't be written at all, and
+/// 16-bit (or floating-point) TIFF and PNG would come back as 8-bit, since
+/// edits are made in 8 bits.
 pub fn read_only_format(p: &Path) -> bool {
-    is_raw(p) || is_heif(p)
+    is_raw(p) || is_heif(p) || more_than_8_bits(p)
+}
+
+/// Does this TIFF or PNG hold more than 8 bits per channel? Reads only the header.
+fn more_than_8_bits(p: &Path) -> bool {
+    if !matches!(ext(p).as_str(), "tif" | "tiff" | "png") {
+        return false;
+    }
+    image::ImageReader::open(p)
+        .and_then(|r| r.with_guessed_format())
+        .ok()
+        .and_then(|r| r.into_decoder().ok())
+        .is_some_and(|d| d.color_type().bytes_per_pixel() > d.color_type().channel_count())
 }
 
 pub fn is_raf(p: &Path) -> bool {
@@ -117,6 +132,11 @@ pub fn load_wanted(
     let (img, orientation) = if is_raw(path) {
         load_raw_preview(path, wanted)?
     } else if is_heif(path) {
+        // libheif reads the file itself, so ask here: decoding takes most of a
+        // second, too long to spend on a photo you've already browsed past.
+        if !wanted() {
+            return Err(SKIPPED.into());
+        }
         (
             DynamicImage::ImageRgba8(crate::heic::decode(path)?),
             Orientation::NoTransforms,
@@ -418,7 +438,7 @@ pub fn copy_path(src: &Path) -> PathBuf {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let ext = if is_raw(src) || !IMAGE_EXTS.contains(&ext(src).as_str()) {
+    let ext = if read_only_format(src) || !IMAGE_EXTS.contains(&ext(src).as_str()) {
         "jpg".to_string()
     } else {
         ext(src)
@@ -458,10 +478,9 @@ pub fn write_image(
             })
     } else {
         let fmt = ImageFormat::from_extension(&e).ok_or("unsupported format")?;
-        let out = if matches!(
-            fmt,
-            ImageFormat::Png | ImageFormat::WebP | ImageFormat::Tiff
-        ) {
+        // TIFF too gets plain RGB: photos have no transparency, and other apps
+        // warn about the extra channel in an RGBA TIFF.
+        let out = if matches!(fmt, ImageFormat::Png | ImageFormat::WebP) {
             DynamicImage::ImageRgba8(img.clone())
         } else {
             DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(img.clone()).into_rgb8())
@@ -755,6 +774,55 @@ mod tests {
         assert_eq!(copy_path(&src), dir.join("photo-edit-2.jpg"));
         assert_eq!(copy_path(&dir.join("x.RAF")), dir.join("x-edit.jpg"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A 16-bit TIFF or PNG (e.g. a darktable export) is never overwritten with
+    /// an 8-bit version: it's treated like RAW, and edits go to a JPEG copy.
+    #[test]
+    fn sixteen_bit_photos_are_saved_as_a_jpeg_copy() {
+        let dir = temp_dir("16bit");
+        let deep = image::ImageBuffer::<image::Rgb<u16>, _>::from_pixel(
+            8,
+            8,
+            image::Rgb([1000, 2000, 3000]),
+        );
+        for name in ["deep.tif", "deep.png"] {
+            let p = dir.join(name);
+            deep.save(&p).unwrap();
+            assert!(read_only_format(&p), "{name}");
+            assert_eq!(copy_path(&p), dir.join("deep-edit.jpg"), "{name}");
+        }
+        let normal = dir.join("normal.tif");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([1, 2, 3]))
+            .save(&normal)
+            .unwrap();
+        assert!(!read_only_format(&normal));
+        assert_eq!(copy_path(&normal), dir.join("normal-edit.tif"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A TIFF is written as plain RGB, without an alpha channel.
+    #[test]
+    fn tiff_is_saved_without_alpha() {
+        let dir = temp_dir("tiffrgb");
+        let p = dir.join("a.tif");
+        write_image(
+            &RgbaImage::from_pixel(8, 8, image::Rgba([9, 8, 7, 255])),
+            &p,
+            90,
+            None,
+        )
+        .unwrap();
+        assert_eq!(image::open(&p).unwrap().color(), image::ColorType::Rgb8);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A HEIF photo browsed past before its turn isn't decoded (that takes most
+    /// of a second). Checked before libheif is needed, so it runs anywhere.
+    #[test]
+    fn heif_browsed_past_is_skipped() {
+        let r = load_wanted(Path::new("/nonexistent/DSCF0001.HIF"), Some(64), &|| false);
+        assert_eq!(r.err().as_deref(), Some(SKIPPED));
     }
 
     #[test]
