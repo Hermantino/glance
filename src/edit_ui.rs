@@ -1,4 +1,6 @@
 //! The Edit screen: crop frame, rotation knobs, light sliders, undo.
+use crate::config::SaveMode;
+use crate::dialog::{self, Kind};
 use crate::edit::{self, EditParams, Geo};
 use crate::theme;
 use crate::{
@@ -81,6 +83,40 @@ pub(crate) struct EditState {
     /// Before/after forced on by the demo tour.
     pub(crate) hold_before: bool,
     pub(crate) history: edit::History<Snap>,
+    /// This photo can only be saved as a JPEG copy (RAW, HEIF, 16-bit).
+    pub(crate) copy_only: bool,
+}
+
+/// What Save will do with the photo being edited.
+#[derive(Clone, Copy)]
+enum SaveAs {
+    /// RAW, HEIF or 16-bit: always a JPEG copy, whatever Preferences say.
+    JpegCopy,
+    Mode(SaveMode),
+}
+
+impl SaveAs {
+    /// The Save button's label, and its tooltip.
+    fn describe(self) -> (&'static str, &'static str) {
+        match self {
+            SaveAs::JpegCopy => (
+                "Save a JPEG copy",
+                "This kind of file is always saved as a JPEG copy next to it; the original isn't touched",
+            ),
+            SaveAs::Mode(SaveMode::Copy) => (
+                "Save a copy",
+                "Saves name-edit next to the photo; the original isn't touched (change in Preferences)",
+            ),
+            SaveAs::Mode(SaveMode::OverwriteBackup) => (
+                "Overwrite, keep original",
+                "Replaces the photo; the original is kept in the .originals folder (change in Preferences)",
+            ),
+            SaveAs::Mode(SaveMode::Overwrite) => (
+                "Overwrite the original",
+                "Replaces the photo, with no backup (change in Preferences)",
+            ),
+        }
+    }
 }
 
 impl App {
@@ -94,6 +130,8 @@ impl App {
             (*e.img).clone()
         };
         let params = self.edits.get(&path).copied().unwrap_or_default();
+        // (Looks inside TIFF/PNG files for 16 bits: once, here, not every frame.)
+        let copy_only = files::read_only_format(&path);
         let ci = color_image(&base);
         let tex = self.ctx.load_texture("edit", ci.clone(), TEX);
         let orig_tex = self.ctx.load_texture("edit-orig", ci, TEX);
@@ -118,6 +156,7 @@ impl App {
             before: false,
             hold_before: false,
             history: edit::History::new(Snap::default()),
+            copy_only,
         });
         if let Some(st) = self.editing.as_mut() {
             // Undo history starts from the state the photo opened with.
@@ -166,6 +205,11 @@ impl App {
                     st.undo();
                 }
             }
+            let save = if st.copy_only {
+                SaveAs::JpegCopy
+            } else {
+                SaveAs::Mode(self.config.save_mode)
+            };
             let thirds = &mut self.config.thirds;
             egui::Panel::right("tools")
                 .exact_size(300.0)
@@ -175,7 +219,7 @@ impl App {
                     ui.spacing_mut().slider_width = 196.0;
                     ui.set_max_width(284.0);
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        action = st.tools(ui, thirds).or(action);
+                        action = st.tools(ui, thirds, save).or(action);
                     });
                 });
             egui::CentralPanel::default().show(ui, |ui| st.canvas(ui, *thirds));
@@ -323,7 +367,7 @@ impl EditState {
         ctx.request_repaint();
     }
 
-    fn tools(&mut self, ui: &mut egui::Ui, thirds: &mut bool) -> Option<Action> {
+    fn tools(&mut self, ui: &mut egui::Ui, thirds: &mut bool, save: SaveAs) -> Option<Action> {
         let mut action = None;
         ui.horizontal(|ui| {
             if ui
@@ -379,7 +423,8 @@ impl EditState {
         ui.heading("Rotate");
         let old_angle = self.params.angle;
         let old_q = self.params.quarter;
-        ui.add(
+        theme::slider(
+            ui,
             egui::Slider::new(&mut self.params.angle, -45.0..=45.0)
                 .step_by(0.1)
                 .fixed_decimals(1)
@@ -415,13 +460,15 @@ impl EditState {
         ui.add_space(12.0);
         ui.heading("Light");
         ui.label("Exposure (EV)");
-        ui.add(
+        theme::slider(
+            ui,
             egui::Slider::new(&mut self.params.exposure, -3.0..=3.0)
                 .step_by(0.05)
                 .fixed_decimals(2),
         );
         ui.label("Gamma (midtones)");
-        ui.add(
+        theme::slider(
+            ui,
             egui::Slider::new(&mut self.params.gamma, 0.4..=2.5)
                 .step_by(0.01)
                 .logarithmic(true)
@@ -446,40 +493,42 @@ impl EditState {
             self.crop_auto = true;
             self.refit(true);
         }
-        ui.add_space(8.0);
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(6.0);
+        // Save says what it will do, so the Preferences setting needn't be remembered.
+        let (save_label, save_hint) = save.describe();
+        let wide = Vec2::new(284.0, 30.0);
+        if ui
+            .add(egui::Button::new(format!("{ICON_SAVE}  {save_label}")).min_size(wide))
+            .on_hover_text(save_hint)
+            .clicked()
+        {
+            action = Some(Action::Save);
+        }
+        if ui
+            .add(egui::Button::new(format!("{ICON_PRINT}  Print…")).min_size(wide))
+            .clicked()
+        {
+            action = Some(Action::Print);
+        }
+        ui.add_space(6.0);
+        // Like the dialogs: Cancel, then the main button on the right.
         ui.horizontal(|ui| {
+            let half = Vec2::new(138.0, 30.0);
             if ui
-                .add(
-                    egui::Button::new(format!("{ICON_CHECK} Done")).min_size(Vec2::new(90.0, 28.0)),
-                )
-                .on_hover_text("Keep edits (Enter)")
-                .clicked()
-            {
-                action = Some(Action::Done);
-            }
-            if ui
-                .add(egui::Button::new("Cancel").min_size(Vec2::new(90.0, 28.0)))
+                .add(dialog::button("Cancel", Kind::Cancel).min_size(half))
                 .on_hover_text("Discard changes (Esc)")
                 .clicked()
             {
                 action = Some(Action::Cancel);
             }
-        });
-        ui.horizontal(|ui| {
             if ui
-                .add(egui::Button::new(format!("{ICON_SAVE} Save")).min_size(Vec2::new(90.0, 28.0)))
+                .add(dialog::button(format!("{ICON_CHECK} Done"), Kind::Main).min_size(half))
+                .on_hover_text("Keep the edits (Enter)")
                 .clicked()
             {
-                action = Some(Action::Save);
-            }
-            if ui
-                .add(
-                    egui::Button::new(format!("{ICON_PRINT} Print…"))
-                        .min_size(Vec2::new(90.0, 28.0)),
-                )
-                .clicked()
-            {
-                action = Some(Action::Print);
+                action = Some(Action::Done);
             }
         });
         action

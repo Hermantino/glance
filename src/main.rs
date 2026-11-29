@@ -1587,7 +1587,8 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label("JPEG quality");
                     ui.spacing_mut().slider_width = 300.0;
-                    let quality = ui.add(egui::Slider::new(&mut config.jpeg_quality, 70..=100));
+                    let quality =
+                        theme::slider(ui, egui::Slider::new(&mut config.jpeg_quality, 70..=100));
                     // Saved once the slider is let go, not on every step of the drag.
                     changed |= quality.drag_stopped() || (quality.changed() && !quality.dragged());
                 });

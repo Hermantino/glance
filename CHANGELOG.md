@@ -12,6 +12,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 - Dialogs have one clearer look: a title with a line under it, the message, and the buttons at the bottom right, with the main one highlighted (red when something would be lost). Esc cancels, and Enter presses the main button, except Print, which takes a click. In a small window the message scrolls, so the buttons stay in view.
 - Preferences opens as a centred dialog like the others, with sections for saving, RAW developer, editing and the helper programs glance uses.
+- Sliders have a track you can see on dark themes, and a round handle.
+- Edit: the Save button says what it will do ("Save a copy", "Overwrite, keep original", "Overwrite the original", or "Save a JPEG copy" for RAW, HEIC and 16-bit files), and Done is the highlighted button, next to Cancel, like in the dialogs.
+- glance's own amber look shows selected options in amber instead of blue.
 
 ### Fixed
 - Edits to a 16-bit TIFF or PNG (e.g. a darktable export) are saved as a JPEG copy. "Overwrite" used to replace the photo with an 8-bit version.

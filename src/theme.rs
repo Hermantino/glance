@@ -142,6 +142,20 @@ pub fn watch(changed: impl Fn(Option<Palette>) + Send + 'static) {
     });
 }
 
+/// A slider with a track that stands out from the panel (egui draws the track
+/// in the colour of an idle button, which nearly disappears on dark themes)
+/// and a round handle.
+pub fn slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) -> egui::Response {
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        let track = mix(v.panel_fill, v.widgets.noninteractive.fg_stroke.color, 0.3);
+        v.widgets.inactive.bg_fill = track;
+        v.widgets.inactive.fg_stroke.color = v.strong_text_color();
+        ui.add(slider.handle_shape(egui::style::HandleShape::Circle))
+    })
+    .inner
+}
+
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
@@ -153,6 +167,9 @@ pub fn apply(ctx: &egui::Context, palette: Option<Palette>) {
     match palette {
         None => {
             v.panel_fill = Color32::from_gray(24);
+            // Selected options in amber too, not egui's default blue.
+            v.selection.bg_fill = mix(v.panel_fill, AMBER, 0.55);
+            v.selection.stroke = Stroke::new(1.0, Color32::from_gray(235));
             ACCENT.store(pack(AMBER), Ordering::Relaxed);
             IMAGE_BG.store(pack(Color32::from_gray(16)), Ordering::Relaxed);
         }

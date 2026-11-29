@@ -132,7 +132,10 @@ impl Dialog {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         // Right to left: the last button added goes on the far right.
                         for (i, b) in self.buttons.iter().enumerate().rev() {
-                            if ui.add_enabled(b.enabled, styled(b)).clicked() {
+                            if ui
+                                .add_enabled(b.enabled, button(b.label.clone(), b.kind))
+                                .clicked()
+                            {
                                 pressed = Some(i);
                             }
                         }
@@ -165,13 +168,14 @@ impl Dialog {
     }
 }
 
-fn styled(b: &Button) -> egui::Button<'static> {
-    let fill = match b.kind {
+/// A button in the dialog look (also used outside dialogs, e.g. Done in Edit).
+pub fn button(label: impl Into<String>, kind: Kind) -> egui::Button<'static> {
+    let fill = match kind {
         Kind::Main => Some(theme::accent()),
         Kind::Danger => Some(DANGER),
         Kind::Cancel => None,
     };
-    let mut text = RichText::new(b.label.clone());
+    let mut text = RichText::new(label.into());
     if let Some(f) = fill {
         text = text.color(text_on(f)).strong();
     }
