@@ -1,6 +1,8 @@
 //! Finding and launching an installed RAW developer. glance itself never develops RAW.
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// Known RAW developers: display name and the executables that start them.
 const DEVELOPERS: &[(&str, &[&str])] = &[
@@ -21,8 +23,25 @@ fn find_in_path(bin: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Installed developers as (name, executable).
+/// Installed developers as (name, executable). Asked every frame while the
+/// Preferences or Develop RAW window is open, so the search of PATH is
+/// reused for a couple of seconds (long enough to stay cheap, short enough to
+/// notice a developer installed meanwhile).
 pub fn installed() -> Vec<(String, PathBuf)> {
+    type Found = Option<(Instant, Vec<(String, PathBuf)>)>;
+    static CACHE: Mutex<Found> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, devs)) = &*cache
+        && t.elapsed() < Duration::from_secs(2)
+    {
+        return devs.clone();
+    }
+    let devs = search();
+    *cache = Some((Instant::now(), devs.clone()));
+    devs
+}
+
+fn search() -> Vec<(String, PathBuf)> {
     DEVELOPERS
         .iter()
         .filter_map(|(name, bins)| {

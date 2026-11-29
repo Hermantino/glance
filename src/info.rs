@@ -223,3 +223,28 @@ mod date_tests {
         assert_eq!(pretty_date("    "), "");
     }
 }
+
+#[cfg(test)]
+mod exif_tests {
+    #[test]
+    fn exif_from_jpeg_and_orf() {
+        let Some(dir) = crate::tests::test_photos() else {
+            return;
+        };
+        let list = crate::files::list_dir(&dir);
+        for p in list
+            .iter()
+            .filter(|p| !crate::files::is_raw(p))
+            .take(1)
+            .chain(list.iter().filter(|p| crate::files::is_raw(p)).take(1))
+        {
+            let inf = crate::info::read(p, (1, 1), 0);
+            println!("== {}", p.display());
+            for (t, rows) in &inf.sections {
+                for (k, v) in rows {
+                    println!("{t:7} {k:15} {v}");
+                }
+            }
+        }
+    }
+}

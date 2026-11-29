@@ -755,6 +755,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn orf_preview_loads() {
+        let Some(dir) = crate::tests::test_photos() else {
+            return;
+        };
+        let Some(orf) = list_dir(&dir).into_iter().find(|p| is_raw(p)) else {
+            return;
+        };
+        let l = load(&orf, Some(1000)).expect("embedded preview");
+        assert!(
+            l.full_w >= 1000 && l.full_h >= 700,
+            "got {}x{}",
+            l.full_w,
+            l.full_h
+        );
+    }
+
     /// A preview whose end marker is the last two bytes of the file is found.
     #[test]
     fn jpeg_at_the_very_end_is_found() {

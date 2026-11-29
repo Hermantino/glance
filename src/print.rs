@@ -102,17 +102,20 @@ pub fn state(dest: &str) -> String {
         .unwrap_or_else(|| "unknown (is CUPS running?)".into())
 }
 
+/// How drivers mark a borderless paper size at the end of its name.
+const BORDERLESS_SUFFIXES: [&str; 5] = [
+    ".Borderless",
+    ".FB",
+    ".Fullbleed",
+    "Borderless",
+    ".FullBleed",
+];
+
 /// Paper size in mm (portrait) for a PageSize keyword, and whether it is borderless.
 pub fn paper_mm(key: &str) -> Option<(f32, f32, bool)> {
     let mut k = key.to_string();
     let mut borderless = false;
-    for suf in [
-        ".Borderless",
-        ".FB",
-        ".Fullbleed",
-        "Borderless",
-        ".FullBleed",
-    ] {
+    for suf in BORDERLESS_SUFFIXES {
         if let Some(s) = k.strip_suffix(suf) {
             k = s.to_string();
             borderless = true;
@@ -204,13 +207,7 @@ pub fn value_label(key: &str, v: &str) -> String {
                 Some((w, h, b)) => {
                     // The name without the borderless marks (Epson's leading T, ".Borderless", …).
                     let mut name = v;
-                    for suf in [
-                        ".Borderless",
-                        ".FB",
-                        ".Fullbleed",
-                        "Borderless",
-                        ".FullBleed",
-                    ] {
+                    for suf in BORDERLESS_SUFFIXES {
                         name = name.strip_suffix(suf).unwrap_or(name);
                     }
                     if b && known_size(name).is_none() {
@@ -708,6 +705,45 @@ fn write_pdf(sheets: &[(Vec<u8>, u32, u32)], page_w: f32, page_h: f32) -> Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sheet(paper: (f32, f32), scale: Scale) -> Sheet {
+        Sheet {
+            paper,
+            margin: 3.0,
+            scale,
+            orient: Orient::Auto,
+        }
+    }
+
+    #[test]
+    fn fit_keeps_shape_on_10x15() {
+        // 4:3 portrait photo on 10x15 paper with 3 mm margins.
+        let cell = area(&sheet((101.6, 152.4), Scale::Fit));
+        let p = place_in(3000.0, 4000.0, cell, Scale::Fit, Orient::Auto);
+        assert!(!p.rotate);
+        assert!((p.dest[2] / p.dest[3] - 0.75).abs() < 1e-3);
+        let p = place_in(3000.0, 4000.0, cell, Scale::Fill, Orient::Auto);
+        let used = (3000.0 * p.src[2]) / (4000.0 * p.src[3]);
+        assert!(
+            (used - p.dest[2] / p.dest[3]).abs() < 1e-3,
+            "fill crop matches area shape"
+        );
+    }
+
+    #[test]
+    fn landscape_photo_turned_into_cell() {
+        // A landscape photo in a portrait whole-sheet slot gets turned, and the page stays portrait.
+        let s = sheet((101.6, 152.4), Scale::Fill);
+        let cell = area(&s);
+        let photo = RgbaImage::from_pixel(1500, 1000, image::Rgba([10, 20, 30, 255]));
+        assert!(place_in(1500.0, 1000.0, cell, Scale::Fill, Orient::Auto).rotate);
+        let px = |mm: f32| (mm / 25.4 * DPI).round() as u32;
+        let mut page =
+            image::RgbImage::from_pixel(px(101.6), px(152.4), image::Rgb([255, 255, 255]));
+        draw_into(&mut page, &photo, cell, Scale::Fill, Orient::Auto);
+        let mid = page.get_pixel(page.width() / 2, page.height() / 2).0;
+        assert_eq!(mid, [10, 20, 30], "photo covers the middle of the sheet");
+    }
 
     #[test]
     fn paper_names() {

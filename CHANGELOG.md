@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Edits to a 16-bit TIFF or PNG (e.g. a darktable export) are saved as a JPEG copy. "Overwrite" used to replace the photo with an 8-bit version.
 - Saved TIFFs no longer get an extra transparency channel that other apps warn about.
 - After saving, glance no longer jumps back to the saved photo if you've browsed on meanwhile.
+- Preferences are written through a temporary file, so a crash while saving them can't reset them all.
 - Browsing quickly through HEIF photos (Fujifilm `.HIF`, iPhone `.HEIC`) skips the ones you've already passed instead of decoding each one.
 
 ## [0.1.5] - 2026-11-28

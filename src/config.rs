@@ -60,8 +60,13 @@ impl Config {
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
+        // Through a temporary file, so a crash halfway never leaves a cut-off
+        // file that would reset every preference on the next start.
         if let Ok(s) = toml::to_string_pretty(self) {
-            let _ = std::fs::write(p, s);
+            let tmp = p.with_extension("toml.tmp");
+            if std::fs::write(&tmp, s).is_ok() && std::fs::rename(&tmp, &p).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
 }

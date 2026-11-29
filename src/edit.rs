@@ -346,3 +346,98 @@ mod history_tests {
         assert_eq!(h.undo(3), Some(1));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quarter_turn_moves_corner() {
+        let mut img = RgbaImage::from_pixel(4, 2, image::Rgba([0, 0, 0, 255]));
+        img.put_pixel(0, 0, image::Rgba([255, 0, 0, 255])); // top-left red
+        let p = EditParams {
+            quarter: 1,
+            ..Default::default()
+        };
+        let out = render(&img, &p);
+        assert_eq!((out.width(), out.height()), (2, 4));
+        assert_eq!(
+            out.get_pixel(1, 0).0,
+            [255, 0, 0, 255],
+            "top-left goes to top-right after 90° clockwise"
+        );
+    }
+
+    #[test]
+    fn rotated_crop_stays_on_image() {
+        let g = Geo {
+            cw: 4000.0,
+            ch: 3000.0,
+            angle: 10f32.to_radians(),
+        };
+        let r = g.max_rect(4.0 / 3.0);
+        assert!(g.rect_inside(r));
+        assert!(r[2] < 4000.0 && r[2] > 3000.0);
+        assert!(!g.rect_inside([0.0, 0.0, 4000.0, 3000.0]));
+    }
+
+    /// A crop chosen on the small edit preview must stay on the photo when it is
+    /// rendered at full size (no empty slivers along the edges), at any angle.
+    #[test]
+    fn straightened_crop_has_no_empty_edges_at_full_size() {
+        let (fw, fh) = (7728.0f32, 5152.0f32);
+        let (pw, ph) = (2048.0f32, 2048.0 * fh / fw);
+        for deg in [0.1f32, 0.2, 0.5, 1.0, 3.0, 10.0, -7.0, 45.0] {
+            let a = deg.to_radians();
+            let preview = Geo {
+                cw: pw,
+                ch: ph,
+                angle: a,
+            };
+            let r = preview.max_rect(pw / ph);
+            let n = [r[0] / pw, r[1] / ph, r[2] / pw, r[3] / ph];
+            // Corners of the crop at full size, turned back onto the photo.
+            let (s, c) = (-a).sin_cos();
+            for (x, y) in [
+                (n[0], n[1]),
+                (n[0] + n[2], n[1]),
+                (n[0], n[1] + n[3]),
+                (n[0] + n[2], n[1] + n[3]),
+            ] {
+                let (dx, dy) = (x * fw - fw / 2.0, y * fh - fh / 2.0);
+                let ux = c * dx - s * dy + fw / 2.0;
+                let uy = s * dx + c * dy + fh / 2.0;
+                assert!(
+                    ux >= 0.5 && uy >= 0.5 && ux <= fw - 0.5 && uy <= fh - 0.5,
+                    "{deg}°: crop corner ({ux}, {uy}) is off the photo"
+                );
+            }
+        }
+        // Unrotated, the whole photo is still a valid crop.
+        let g = Geo {
+            cw: fw,
+            ch: fh,
+            angle: 0.0,
+        };
+        assert!(g.rect_inside([0.0, 0.0, fw, fh]));
+        // …but a crop dragged even a fraction of a pixel past an edge is not.
+        let p = Geo {
+            cw: pw,
+            ch: ph,
+            angle: 0.0,
+        };
+        assert!(p.rect_inside([0.0, 0.0, pw, ph]));
+        assert!(!p.rect_inside([0.0, 0.0, pw + 0.05, ph]));
+        assert!(!p.rect_inside([-0.05, 0.0, pw, ph]));
+    }
+
+    #[test]
+    fn lut_identity() {
+        let t = lut(0.0, 1.0);
+        assert!(
+            t.iter()
+                .enumerate()
+                .all(|(i, &v)| (v as i32 - i as i32).abs() <= 1)
+        );
+    }
+}
