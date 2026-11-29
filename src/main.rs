@@ -170,6 +170,10 @@ struct App {
     raw_prompt: Option<PathBuf>,
     raw_remember: bool,
     status: Option<(String, Instant)>,
+    /// The status message is a problem: it stays until closed or replaced.
+    status_error: bool,
+    /// The keyboard shortcuts list is open.
+    shortcuts_open: bool,
     busy_saving: bool,
     title: String,
     #[cfg(feature = "demo")]
@@ -250,6 +254,8 @@ impl App {
             raw_prompt: None,
             raw_remember: false,
             status: None,
+            status_error: false,
+            shortcuts_open: false,
             busy_saving: false,
             title: String::new(),
             #[cfg(feature = "demo")]
@@ -346,8 +352,17 @@ impl App {
         }
     }
 
+    /// A short message, shown over the bottom of the photo for a few seconds.
     fn set_status(&mut self, s: impl Into<String>) {
         self.status = Some((s.into(), Instant::now()));
+        self.status_error = false;
+    }
+
+    /// A problem, shown like a status message but kept until it's closed or
+    /// another message replaces it, so it can't be missed.
+    fn set_error(&mut self, s: impl Into<String>) {
+        self.set_status(s);
+        self.status_error = true;
     }
 
     // ---------------------------------------------------------------- loading
@@ -356,14 +371,20 @@ impl App {
     /// started with it.
     fn open_path(&mut self, p: PathBuf) {
         if self.editing.is_some() || self.printing.is_some() {
+            let busy = if self.editing.is_some() {
+                "Finish editing first (Done or Cancel)"
+            } else {
+                "Close the print dialog first"
+            };
+            self.set_status(format!("{busy}, then open {} again", files::file_name(&p)));
             return;
         }
         if p.is_file() && !files::is_supported(&p) {
-            self.set_status(format!("glance can't open {}", files::file_name(&p)));
+            self.set_error(format!("glance can't open {}", files::file_name(&p)));
             return;
         }
         if !p.exists() {
-            self.set_status(format!("{} no longer exists", files::display_path(&p)));
+            self.set_error(format!("{} no longer exists", files::display_path(&p)));
             return;
         }
         let (dir, list, idx) = resolve_start(Some(p));
@@ -617,7 +638,7 @@ impl App {
                             }
                             self.reload_dir();
                         }
-                        Err(e) => self.set_status(format!("Save failed: {e}")),
+                        Err(e) => self.set_error(format!("Save failed: {e}")),
                     }
                 }
                 Msg::Printed(res) => match res {
@@ -863,7 +884,7 @@ impl App {
         {
             match raw::launch(exe, &raw_path) {
                 Ok(()) => self.set_status(format!("Opening in {name}…")),
-                Err(e) => self.set_status(format!("Could not start {name}: {e}")),
+                Err(e) => self.set_error(format!("Could not start {name}: {e}")),
             }
             return;
         }
@@ -880,6 +901,7 @@ impl App {
             || self.quit_prompt
             || self.no_chooser
             || self.prefs_open
+            || self.shortcuts_open
         {
             return;
         }
@@ -896,6 +918,9 @@ impl App {
         let space = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Space));
         if ctx.input(|i| i.key_pressed(Key::F5)) {
             self.reload_dir_in_background();
+        }
+        if ctx.input(|i| i.key_pressed(Key::Questionmark) || i.key_pressed(Key::F1)) {
+            self.shortcuts_open = true;
         }
         let (next, prev, home, end, e, p, f, esc, zero, q, info_key, z100, z200) = ctx.input(|i| {
             (
@@ -1030,9 +1055,9 @@ impl App {
                     self.queue_open &= !self.info_open;
                 }
                 let qlabel = if self.queue.is_empty() {
-                    ICON_QUEUE.to_string()
+                    format!("{ICON_QUEUE} Queue")
                 } else {
-                    format!("{ICON_QUEUE} {}", self.queue.len())
+                    format!("{ICON_QUEUE} Queue · {}", self.queue.len())
                 };
                 if ui
                     .selectable_label(self.queue_open, qlabel)
@@ -1088,7 +1113,10 @@ impl App {
         }
         ui.horizontal(|ui| {
             if ui
-                .button(format!("{ICON_PRINT} Print {} photos…", self.queue.len()))
+                .button(match self.queue.len() {
+                    1 => format!("{ICON_PRINT} Print 1 photo…"),
+                    n => format!("{ICON_PRINT} Print {n} photos…"),
+                })
                 .clicked()
             {
                 self.open_print(self.queue.clone());
@@ -1193,6 +1221,8 @@ impl App {
                 ui.label(egui::RichText::new(*title).strong().color(theme::accent()));
                 egui::Grid::new(*title)
                     .num_columns(2)
+                    // The same label width in every section, so the values line up.
+                    .min_col_width(110.0)
                     .spacing([10.0, 4.0])
                     .show(ui, |ui| {
                         for (k, v) in rows {
@@ -1212,11 +1242,21 @@ impl App {
     fn statusbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if let Some(e) = self.current_entry() {
-                ui.weak(format!("{} × {} px · {}", e.full.0, e.full.1, info::human_size(e.file_size)));
+                ui.weak(format!(
+                    "{} × {} px · {}",
+                    e.full.0,
+                    e.full.1,
+                    info::human_size(e.file_size)
+                ));
                 if !self.zoom_text.is_empty() {
                     ui.weak("·");
                     ui.menu_button(egui::RichText::new(&self.zoom_text).weak(), |ui| {
-                        for (label, pct) in [("Fit  (0)", 0.0), ("50%", 50.0), ("100%  (1)", 100.0), ("200%  (2)", 200.0)] {
+                        for (label, pct) in [
+                            ("Fit  (0)", 0.0),
+                            ("50%", 50.0),
+                            ("100%  (1)", 100.0),
+                            ("200%  (2)", 200.0),
+                        ] {
                             if ui.button(label).clicked() {
                                 self.zoom_request = Some(pct);
                                 ui.close();
@@ -1228,14 +1268,13 @@ impl App {
                 }
             }
             ui.weak(format!("· {}", files::display_path(&self.dir)));
-            if let Some((s, t)) = &self.status
-                && (t.elapsed() < Duration::from_secs(8) || self.busy_saving) {
-                    ui.separator();
-                    ui.label(s);
-                }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.available_width() > 520.0 {
-                    ui.weak(format!("{ICON_PREV}{ICON_NEXT} browse · Space queue · E edit · P print · Shift+P print queue · I info · 0/1/2 zoom · F fullscreen"));
+                if ui
+                    .button(egui::RichText::new("? Shortcuts").weak())
+                    .on_hover_text("Keyboard shortcuts (?)")
+                    .clicked()
+                {
+                    self.shortcuts_open = true;
                 }
             });
         });
@@ -1496,6 +1535,125 @@ impl App {
         }
     }
 
+    /// The status message, in a pill over the bottom of the window. Messages
+    /// fade after a few seconds; problems stay until closed or replaced, and
+    /// "Saving…" stays while the save runs.
+    fn status_toast(&mut self, ctx: &egui::Context) {
+        const SHOWN: f32 = 4.0;
+        const FADE: f32 = 0.5;
+        let Some((text, at)) = &self.status else {
+            return;
+        };
+        let age = at.elapsed().as_secs_f32();
+        let lasting = self.status_error || self.busy_saving;
+        if !lasting && age > SHOWN + FADE {
+            return;
+        }
+        let alpha = if lasting {
+            1.0
+        } else {
+            ((SHOWN + FADE - age) / FADE).clamp(0.0, 1.0)
+        };
+        let (fill, fg) = if self.status_error {
+            (Color32::from_rgb(120, 36, 30), Color32::WHITE)
+        } else {
+            (Color32::from_black_alpha(215), Color32::from_gray(235))
+        };
+        let mut close = false;
+        egui::Area::new(egui::Id::unique("status-toast"))
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -48.0))
+            .order(egui::Order::Foreground)
+            .interactable(self.status_error)
+            .show(ctx, |ui| {
+                ui.set_opacity(alpha);
+                egui::Frame::new()
+                    .fill(fill)
+                    .corner_radius(16.0)
+                    .inner_margin(egui::Margin::symmetric(16, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if self.status_error {
+                                ui.label(egui::RichText::new(ICON_INFO).color(fg));
+                            }
+                            ui.label(egui::RichText::new(text).color(fg));
+                            if self.status_error
+                                && ui
+                                    .small_button(egui::RichText::new(ICON_CLOSE).color(fg))
+                                    .on_hover_text("Close")
+                                    .clicked()
+                            {
+                                close = true;
+                            }
+                        });
+                    });
+            });
+        if close {
+            self.status = None;
+            self.status_error = false;
+        } else if !lasting {
+            // Smooth while fading, otherwise just once when it starts to.
+            let wait = if age > SHOWN { 0.03 } else { SHOWN - age };
+            ctx.request_repaint_after(Duration::from_secs_f32(wait));
+        }
+    }
+
+    fn shortcuts_window(&mut self, ctx: &egui::Context) {
+        const KEYS: &[(&str, &[(&str, &str)])] = &[
+            (
+                "Browsing",
+                &[
+                    ("← / →", "Previous / next photo"),
+                    ("Home / End", "First / last photo"),
+                    ("Space", "Add to the print queue, or remove"),
+                    ("E", "Edit"),
+                    ("P", "Print this photo"),
+                    ("Shift+P", "Print the queue"),
+                    ("I", "Photo details"),
+                    ("0 / 1 / 2", "Zoom: fit / 100% / 200%"),
+                    ("F or F11", "Fullscreen (Esc leaves it)"),
+                    ("Ctrl+O", "Open a photo"),
+                    ("Ctrl+Shift+O", "Open a folder"),
+                    ("F5", "Read the folder again"),
+                    ("Q", "Quit"),
+                ],
+            ),
+            (
+                "Editing",
+                &[
+                    ("Ctrl+Z", "Undo"),
+                    ("Ctrl+Shift+Z or Ctrl+Y", "Redo"),
+                    ("B (hold)", "Show the original"),
+                    ("Shift (dragging a knob)", "Fine rotation"),
+                    ("Enter / Esc", "Done / cancel"),
+                ],
+            ),
+            ("Dialogs", &[("Enter / Esc", "Main button / cancel")]),
+        ];
+        let pressed = dialog::Dialog::new("shortcuts", "Keyboard shortcuts", 460.0)
+            .button("Close", Kind::Main)
+            .show(ctx, |ui| {
+                for (section, keys) in KEYS {
+                    dialog::section(ui, section);
+                    egui::Grid::new(*section)
+                        .num_columns(2)
+                        .min_col_width(170.0)
+                        .spacing([12.0, 4.0])
+                        .show(ui, |ui| {
+                            for (key, what) in *keys {
+                                // The text font has no arrows; the icon font does.
+                                ui.strong(key.replace('←', ICON_PREV).replace('→', ICON_NEXT));
+                                ui.label(*what);
+                                ui.end_row();
+                            }
+                        });
+                    ui.add_space(6.0);
+                }
+            });
+        if pressed.is_some() {
+            self.shortcuts_open = false;
+        }
+    }
+
     fn quit_window(&mut self, ctx: &egui::Context) {
         let names = self.unsaved_names();
         if names.is_empty() {
@@ -1701,7 +1859,7 @@ impl App {
             }
             match raw::launch(&exe, &raw_path) {
                 Ok(()) => self.set_status(format!("Opening in {name}…")),
-                Err(e) => self.set_status(format!("Could not start {name}: {e}")),
+                Err(e) => self.set_error(format!("Could not start {name}: {e}")),
             }
             self.raw_prompt = None;
         } else if pressed.is_some() {
@@ -1834,6 +1992,21 @@ impl eframe::App for App {
             self.title = title;
         }
 
+        // Photos dropped onto the window. On Wayland glance takes them itself;
+        // elsewhere winit hands them over.
+        let dropped = self
+            .dnd
+            .as_ref()
+            .and_then(|d| d.take_dropped())
+            .or_else(|| ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())));
+        // A photo dragged out of glance and let go over its own window opens nothing new.
+        if let Some(p) = dropped
+            && Some(&p) != self.current()
+        {
+            // While editing or printing, this says to finish that first.
+            self.open_path(p);
+        }
+
         if self.editing.is_some() {
             egui::Panel::top("edit-top").show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -1849,20 +2022,6 @@ impl eframe::App for App {
             self.edit_ui(ui);
         } else {
             self.keys_browse(&ctx);
-            // On Wayland glance takes drops itself; elsewhere winit hands them over.
-            let dropped = self
-                .dnd
-                .as_ref()
-                .and_then(|d| d.take_dropped())
-                .or_else(|| {
-                    ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()))
-                });
-            // A photo dragged out of glance and let go over its own window opens nothing new.
-            if let Some(p) = dropped
-                && Some(&p) != self.current()
-            {
-                self.open_path(p);
-            }
             egui::Panel::top("top").show(ui, |ui| self.toolbar(ui));
             egui::Panel::bottom("status").show(ui, |ui| self.statusbar(ui));
             if self.info_open {
@@ -1887,11 +2046,10 @@ impl eframe::App for App {
         if self.prefs_open {
             self.prefs_window(&ctx);
         }
-        if let Some((_, t)) = &self.status
-            && t.elapsed() < Duration::from_secs(9)
-        {
-            ctx.request_repaint_after(Duration::from_millis(500));
+        if self.shortcuts_open {
+            self.shortcuts_window(&ctx);
         }
+        self.status_toast(&ctx);
     }
 }
 

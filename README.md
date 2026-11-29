@@ -82,6 +82,7 @@ glance isn't meant to become yet another image editor or photo library manager. 
 | F or F11 | Fullscreen (Esc leaves it) |
 | 0 / 1 / 2 | Zoom: fit / 100% (actual pixels) / 200% (also from the zoom readout in the status bar) |
 | F5 | Read the folder again (glance also does this whenever you come back to its window) |
+| ? or F1 | List of keyboard shortcuts |
 | Q | Quit |
 | **In Edit** | |
 | Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) | Undo / redo |

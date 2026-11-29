@@ -63,7 +63,8 @@ impl App {
             return;
         }
         // GLANCE_DEMO=show:<screen>: open one screen and stay there, for
-        // screenshots and checking dialogs (info, edit, print, prefs, queue, quit, raw, nochooser).
+        // screenshots and checking dialogs (info, edit, print, prefs, queue, quit, raw, nochooser,
+        // shortcuts, error).
         if let Some(what) = mode.strip_prefix("show:") {
             let t = self.demo.0.elapsed().as_secs_f32();
             if self.demo.1 == 0 && t > 0.8 && self.current_entry().is_some() {
@@ -98,6 +99,9 @@ impl App {
                         }
                     }
                     "nochooser" => self.no_chooser = true,
+                    "shortcuts" => self.shortcuts_open = true,
+                    // A problem message, which stays until closed.
+                    "error" => self.set_error("Save failed: the disk is full (demo)"),
                     // Quit with an unsaved edit: glance asks first.
                     "quit" => {
                         if let Some(p) = self.current().cloned() {

@@ -15,12 +15,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Sliders have a track you can see on dark themes, and a round handle.
 - Edit: the Save button says what it will do ("Save a copy", "Overwrite, keep original", "Overwrite the original", or "Save a JPEG copy" for RAW, HEIC and 16-bit files), and Done is the highlighted button, next to Cancel, like in the dialogs.
 - glance's own amber look shows selected options in amber instead of blue.
+- Messages ("Saved", "Added to print queue", "2 new photos") appear in a pill over the bottom of the window instead of dim text in the status bar, and fade after a few seconds. Problems ("Save failed…") are shown in red and stay until you close them.
+- The status bar's long line of shortcuts is replaced by a "? Shortcuts" button; ? or F1 opens the full list.
+- The print queue button says "Queue" (with the count), and the Details panel lines up the values of its File and Camera sections.
 
 ### Fixed
 - Edits to a 16-bit TIFF or PNG (e.g. a darktable export) are saved as a JPEG copy. "Overwrite" used to replace the photo with an 8-bit version.
 - Saved TIFFs no longer get an extra transparency channel that other apps warn about.
 - After saving, glance no longer jumps back to the saved photo if you've browsed on meanwhile.
 - Preferences are written through a temporary file, so a crash while saving them can't reset them all.
+- "Print 1 photos…" in the queue panel now reads "Print 1 photo…".
+- A photo dropped onto glance while editing or printing no longer opens later by surprise; glance says to finish first.
 - Browsing quickly through HEIF photos (Fujifilm `.HIF`, iPhone `.HEIC`) skips the ones you've already passed instead of decoding each one.
 
 ## [0.1.5] - 2026-11-28
