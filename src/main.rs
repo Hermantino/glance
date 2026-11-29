@@ -2,6 +2,7 @@
 mod config;
 #[cfg(feature = "demo")]
 mod demo;
+mod dialog;
 mod dnd;
 mod edit;
 mod edit_ui;
@@ -15,6 +16,7 @@ mod raw;
 mod theme;
 
 use config::{Config, SaveMode};
+use dialog::Kind;
 use edit::EditParams;
 use edit_ui::EditState;
 use eframe::egui::{
@@ -877,6 +879,7 @@ impl App {
             || self.raw_prompt.is_some()
             || self.quit_prompt
             || self.no_chooser
+            || self.prefs_open
         {
             return;
         }
@@ -1500,154 +1503,155 @@ impl App {
             return;
         }
         let list = match names.len() {
-            1 => names[0].clone(),
-            2..=4 => names.join(", "),
+            1..=4 => names.join(", "),
             n => format!("{} and {} more", names[..3].join(", "), n - 3),
         };
-        let (mut quit, mut stay) = (false, false);
-        egui::Modal::new(egui::Id::unique("quit")).show(ctx, |ui| {
-            ui.set_width(420.0);
-            ui.heading("Unsaved edits");
-            ui.add_space(6.0);
-            ui.label(if names.len() == 1 {
-                format!("1 photo has unsaved edits: {list}.")
-            } else {
-                format!("{} photos have unsaved edits: {list}.", names.len())
+        let pressed = dialog::Dialog::new("quit", "Unsaved edits", 420.0)
+            .button("Cancel", Kind::Cancel)
+            .button("Quit and lose the edits", Kind::Danger)
+            .show(ctx, |ui| {
+                ui.label(if names.len() == 1 {
+                    "1 photo has unsaved edits:".to_string()
+                } else {
+                    format!("{} photos have unsaved edits:", names.len())
+                });
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(egui::RichText::new(&list).strong()).wrap());
+                ui.add_space(10.0);
+                ui.label("If you quit now, these edits are lost.");
             });
-            ui.label("If you quit now, these edits are lost.");
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                quit = ui.button("Quit and lose the edits").clicked();
-                stay = ui.button("Cancel").clicked();
-            });
-            stay |= ui.input(|i| i.key_pressed(Key::Escape));
-        });
-        if quit {
-            self.quit_confirmed = true;
-            self.quit_prompt = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if stay {
-            self.quit_prompt = false;
+        match pressed {
+            Some(1) => {
+                self.quit_confirmed = true;
+                self.quit_prompt = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Some(_) => self.quit_prompt = false,
+            None => {}
         }
     }
 
     fn no_chooser_window(&mut self, ctx: &egui::Context) {
-        egui::Modal::new(egui::Id::unique("no-chooser")).show(ctx, |ui| {
-            ui.set_width(420.0);
-            ui.heading("No file chooser found");
-            ui.add_space(6.0);
-            ui.label(
-                "glance opens photos with your desktop's own file chooser, through \
-                 xdg-desktop-portal, but none answered.",
-            );
-            ui.add_space(4.0);
-            ui.label("Install one, for example:");
-            ui.code("xdg-desktop-portal-gtk");
-            ui.weak(
-                "(or xdg-desktop-portal-kde / -gnome on those desktops), then log out and back in.",
-            );
-            ui.add_space(4.0);
-            ui.label("Meanwhile, drop a photo or folder onto the glance window to open it.");
-            ui.add_space(8.0);
-            if ui.button("OK").clicked()
-                || ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter))
-            {
-                self.no_chooser = false;
-            }
-        });
+        let pressed = dialog::Dialog::new("no-chooser", "No file chooser found", 440.0)
+            .button("OK", Kind::Main)
+            .show(ctx, |ui| {
+                ui.label(
+                    "glance opens photos with your desktop's own file chooser, through \
+                     xdg-desktop-portal, but none answered.",
+                );
+                ui.add_space(8.0);
+                ui.label("Install one, for example:");
+                ui.code("xdg-desktop-portal-gtk");
+                ui.weak(
+                    "(or xdg-desktop-portal-kde / -gnome on those desktops), then log out and back in.",
+                );
+                ui.add_space(8.0);
+                ui.label("Meanwhile, drop a photo or folder onto the glance window to open it.");
+            });
+        if pressed.is_some() {
+            self.no_chooser = false;
+        }
     }
 
     fn prefs_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.prefs_open;
         let mut changed = false;
-        egui::Window::new("Preferences")
-            .open(&mut open)
-            .resizable(false)
-            .collapsible(false)
+        let config = &mut self.config;
+        let pressed = dialog::Dialog::new("prefs", "Preferences", 460.0)
+            .note(format!("glance {}", env!("CARGO_PKG_VERSION")))
+            .button("Close", Kind::Main)
             .show(ctx, |ui| {
-                ui.strong("When saving edits");
-                changed |= ui
-                    .radio_value(
-                        &mut self.config.save_mode,
+                dialog::section(ui, "Saving edits");
+                for (mode, label) in [
+                    (
                         SaveMode::Copy,
                         "Save a copy (name-edit.jpg), keep the original",
-                    )
-                    .changed();
-                changed |= ui
-                    .radio_value(
-                        &mut self.config.save_mode,
+                    ),
+                    (
                         SaveMode::OverwriteBackup,
                         "Overwrite, keep the original in a .originals folder",
-                    )
-                    .changed();
-                changed |= ui
-                    .radio_value(
-                        &mut self.config.save_mode,
-                        SaveMode::Overwrite,
-                        "Overwrite the original",
-                    )
-                    .changed();
-                ui.weak("RAW, HEIC and 16-bit TIFF/PNG files are always saved as a JPEG copy.");
-                if heic::available() {
-                    ui.weak("HEIC / HEIF / AVIF support: on (libheif found).");
-                } else {
-                    ui.colored_label(
-                        theme::accent(),
-                        "HEIC / HEIF / AVIF support: install libheif to open these photos.",
-                    );
+                    ),
+                    (SaveMode::Overwrite, "Overwrite the original"),
+                ] {
+                    changed |= ui.radio_value(&mut config.save_mode, mode, label).changed();
                 }
-                if files::exiftool_available() {
-                    ui.weak("Camera info is kept when saving (exiftool found).");
-                } else {
-                    ui.colored_label(
-                        theme::accent(),
-                        "Install exiftool to keep camera info (date, camera, GPS) when saving.",
-                    );
-                }
-                ui.add_space(6.0);
-                let quality = ui.add(
-                    egui::Slider::new(&mut self.config.jpeg_quality, 70..=100).text("JPEG quality"),
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "RAW, HEIC and 16-bit TIFF/PNG files are always saved as a JPEG copy.",
+                        )
+                        .weak(),
+                    )
+                    .wrap(),
                 );
-                // Saved once the slider is let go, not on every step of the drag.
-                changed |= quality.drag_stopped() || (quality.changed() && !quality.dragged());
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label("JPEG quality");
+                    ui.spacing_mut().slider_width = 300.0;
+                    let quality = ui.add(egui::Slider::new(&mut config.jpeg_quality, 70..=100));
+                    // Saved once the slider is let go, not on every step of the drag.
+                    changed |= quality.drag_stopped() || (quality.changed() && !quality.dragged());
+                });
+
                 ui.add_space(10.0);
-                ui.strong("RAW developer");
+                dialog::section(ui, "RAW developer");
                 let devs = raw::installed();
-                let label = self
-                    .config
-                    .raw_developer
-                    .clone()
-                    .unwrap_or_else(|| "Ask each time".into());
-                egui::ComboBox::from_id_salt("rawdev")
-                    .selected_text(label)
-                    .show_ui(ui, |ui| {
-                        changed |= ui
-                            .selectable_value(&mut self.config.raw_developer, None, "Ask each time")
-                            .changed();
-                        for (name, _) in &devs {
-                            changed |= ui
-                                .selectable_value(
-                                    &mut self.config.raw_developer,
-                                    Some(name.clone()),
-                                    name,
-                                )
-                                .changed();
-                        }
-                    });
                 if devs.is_empty() {
-                    ui.weak("No RAW developer found.");
+                    ui.weak("No RAW developer found. Develop RAW suggests some.");
+                } else {
+                    let label = config
+                        .raw_developer
+                        .clone()
+                        .unwrap_or_else(|| "Ask each time".into());
+                    egui::ComboBox::from_id_salt("rawdev")
+                        .width(300.0)
+                        .selected_text(label)
+                        .show_ui(ui, |ui| {
+                            changed |= ui
+                                .selectable_value(&mut config.raw_developer, None, "Ask each time")
+                                .changed();
+                            for (name, _) in &devs {
+                                changed |= ui
+                                    .selectable_value(
+                                        &mut config.raw_developer,
+                                        Some(name.clone()),
+                                        name,
+                                    )
+                                    .changed();
+                            }
+                        });
                 }
+
                 ui.add_space(10.0);
+                dialog::section(ui, "Editing");
                 changed |= ui
-                    .checkbox(
-                        &mut self.config.thirds,
-                        "Show rule-of-thirds guides when editing",
-                    )
+                    .checkbox(&mut config.thirds, "Show rule-of-thirds guides")
                     .changed();
+
                 ui.add_space(10.0);
-                ui.weak(format!("glance {}", env!("CARGO_PKG_VERSION")));
+                dialog::section(ui, "Helpers");
+                let helper = |ui: &mut egui::Ui, found: bool, yes: &str, no: &str| {
+                    if found {
+                        ui.label(format!("{ICON_CHECK}  {yes}"));
+                    } else {
+                        ui.colored_label(theme::accent(), format!("{ICON_INFO}  {no}"));
+                    }
+                };
+                helper(
+                    ui,
+                    heic::available(),
+                    "HEIC / HEIF / AVIF photos open (libheif found)",
+                    "Install libheif to open HEIC / HEIF / AVIF photos",
+                );
+                helper(
+                    ui,
+                    files::exiftool_available(),
+                    "Camera info is kept when saving (exiftool found)",
+                    "Install exiftool to keep camera info (date, camera, GPS) when saving",
+                );
             });
-        self.prefs_open = open;
+        if pressed.is_some() {
+            self.prefs_open = false;
+        }
         if changed {
             self.config.save();
         }
@@ -1658,41 +1662,37 @@ impl App {
             return;
         };
         let devs = raw::installed();
-        let mut close = false;
         let mut launch = None;
-        egui::Modal::new(egui::Id::unique("raw")).show(ctx, |ui| {
-            ui.set_width(440.0);
-            ui.heading("Develop RAW");
-            ui.label(files::file_name(&raw_path));
-            ui.add_space(8.0);
-            if devs.is_empty() {
-                ui.label("No RAW developer is installed. Good options:");
-                for (name, how) in raw::suggestions() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(*name);
-                        ui.monospace(*how);
-                    });
-                }
-            } else {
-                ui.label("Open it in:");
-                for (name, exe) in &devs {
-                    if ui
-                        .add_sized([400.0, 30.0], egui::Button::new(name.as_str()))
-                        .clicked()
-                    {
-                        launch = Some((name.clone(), exe.clone()));
+        let remember = &mut self.raw_remember;
+        let pressed = dialog::Dialog::new("raw", "Develop RAW", 440.0)
+            .button("Cancel", Kind::Cancel)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(files::file_name(&raw_path)).strong());
+                ui.add_space(8.0);
+                if devs.is_empty() {
+                    ui.label("No RAW developer is installed. Good options:");
+                    ui.add_space(4.0);
+                    for (name, how) in raw::suggestions() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(*name);
+                            ui.monospace(*how);
+                        });
                     }
+                } else {
+                    ui.label("Open it in:");
+                    ui.add_space(4.0);
+                    for (name, exe) in &devs {
+                        if ui
+                            .add_sized([440.0, 32.0], egui::Button::new(name.as_str()))
+                            .clicked()
+                        {
+                            launch = Some((name.clone(), exe.clone()));
+                        }
+                    }
+                    ui.add_space(6.0);
+                    ui.checkbox(remember, "Always use this app (change in Preferences)");
                 }
-                ui.checkbox(
-                    &mut self.raw_remember,
-                    "Always use this app (change in Preferences)",
-                );
-            }
-            ui.add_space(6.0);
-            if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                close = true;
-            }
-        });
+            });
         if let Some((name, exe)) = launch {
             if self.raw_remember {
                 self.config.raw_developer = Some(name.clone());
@@ -1702,9 +1702,8 @@ impl App {
                 Ok(()) => self.set_status(format!("Opening in {name}…")),
                 Err(e) => self.set_status(format!("Could not start {name}: {e}")),
             }
-            close = true;
-        }
-        if close {
+            self.raw_prompt = None;
+        } else if pressed.is_some() {
             self.raw_prompt = None;
         }
     }

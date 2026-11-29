@@ -63,7 +63,7 @@ impl App {
             return;
         }
         // GLANCE_DEMO=show:<screen>: open one screen and stay there, for
-        // screenshots and checking dialogs (info, edit, print, prefs, queue, quit).
+        // screenshots and checking dialogs (info, edit, print, prefs, queue, quit, raw, nochooser).
         if let Some(what) = mode.strip_prefix("show:") {
             let t = self.demo.0.elapsed().as_secs_f32();
             if self.demo.1 == 0 && t > 0.8 && self.current_entry().is_some() {
@@ -91,6 +91,13 @@ impl App {
                             self.open_print(vec![p]);
                         }
                     }
+                    "raw" => {
+                        if let Some(p) = self.current().cloned() {
+                            self.raw_remember = false;
+                            self.raw_prompt = Some(p);
+                        }
+                    }
+                    "nochooser" => self.no_chooser = true,
                     // Quit with an unsaved edit: glance asks first.
                     "quit" => {
                         if let Some(p) = self.current().cloned() {

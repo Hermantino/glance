@@ -1,11 +1,10 @@
 //! The Print dialog: printer and paper options, preview, ink levels.
 use crate::config::Config;
+use crate::dialog::{Dialog, Kind};
 use crate::print::{self, Orient, PpdOption, Scale, Sheet};
 use crate::theme;
 use crate::{App, ICON_DROP, ICON_NEXT, ICON_PREV, ICON_PRINT, Msg};
-use eframe::egui::{
-    self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2,
-};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use std::path::PathBuf;
 
 /// A photo in the print preview: path, edited size in pixels (if known), texture (if loaded).
@@ -154,17 +153,30 @@ impl App {
                 (p.clone(), px, tex)
             })
             .collect();
-        let mut close = false;
-        let mut submit = false;
         let mut dest_changed = false;
-        egui::Modal::new(egui::Id::unique("print")).show(ctx, |ui| {
-            ui.set_width(860.0);
-            ui.heading(if items.len() == 1 {
-                "Print".to_string()
-            } else {
-                format!("Print {} photos", items.len())
-            });
-            ui.add_space(6.0);
+        let title = if items.len() == 1 {
+            "Print".to_string()
+        } else {
+            format!("Print {} photos", items.len())
+        };
+        let sheets = if pu.sheet().is_some() { items.len() } else { 0 };
+        let print_label = if pu.busy {
+            "Printing…".to_string()
+        } else if sheets > 1 {
+            format!("{ICON_PRINT} Print {sheets} sheets")
+        } else {
+            format!("{ICON_PRINT} Print")
+        };
+        let mut dialog = Dialog::new("print", title, 860.0)
+            .button_if("Cancel", Kind::Cancel, !pu.busy)
+            .button_if(print_label, Kind::Main, !pu.busy && sheets > 0)
+            // Paper and ink cost money: printing takes a click, not a stray Enter.
+            .no_enter()
+            .busy(pu.busy);
+        if let Some(m) = pu.progress.as_ref().filter(|_| pu.busy) {
+            dialog = dialog.note(m.clone());
+        }
+        let pressed = dialog.show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(400.0), Sense::hover());
@@ -318,41 +330,16 @@ impl App {
                         });
                     }
                     if let Some(e) = &pu.error {
-                        ui.colored_label(Color32::LIGHT_RED, e);
+                        ui.add_space(8.0);
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(e).color(Color32::LIGHT_RED))
+                                .wrap(),
+                        );
                     }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        let sheets = if pu.sheet().is_some() { items.len() } else { 0 };
-                        let can = !pu.busy && sheets > 0;
-                        let label = if pu.busy {
-                            "Printing…".to_string()
-                        } else if sheets > 1 {
-                            format!("{ICON_PRINT} Print {sheets} sheets")
-                        } else {
-                            format!("{ICON_PRINT} Print")
-                        };
-                        if ui.add_enabled(can, egui::Button::new(label)).clicked() {
-                            submit = true;
-                        }
-                        if ui
-                            .add_enabled(!pu.busy, egui::Button::new("Cancel"))
-                            .clicked()
-                        {
-                            close = true;
-                        }
-                        if pu.busy {
-                            ui.spinner();
-                            if let Some(m) = &pu.progress {
-                                ui.weak(m);
-                            }
-                        }
-                    });
                 });
             });
-            if ui.input(|i| i.key_pressed(Key::Escape)) && !pu.busy {
-                close = true;
-            }
         });
+        let (close, submit) = (pressed == Some(0), pressed == Some(1));
         if submit && let Some(sheet) = pu.sheet() {
             pu.busy = true;
             pu.error = None;

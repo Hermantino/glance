@@ -9,6 +9,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - glance asks before quitting when photos have unsaved edits. If a save or print is still under way, it finishes first, then glance quits.
 - New photos in the folder (a darktable export, an SD card import) show up when you come back to the glance window, or press F5. The photo you're viewing stays on screen, zoom included.
 
+### Changed
+- Dialogs have one clearer look: a title with a line under it, the message, and the buttons at the bottom right, with the main one highlighted (red when something would be lost). Esc cancels, and Enter presses the main button, except Print, which takes a click. In a small window the message scrolls, so the buttons stay in view.
+- Preferences opens as a centred dialog like the others, with sections for saving, RAW developer, editing and the helper programs glance uses.
+
 ### Fixed
 - Edits to a 16-bit TIFF or PNG (e.g. a darktable export) are saved as a JPEG copy. "Overwrite" used to replace the photo with an 8-bit version.
 - Saved TIFFs no longer get an extra transparency channel that other apps warn about.
