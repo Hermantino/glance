@@ -8,6 +8,7 @@ use image::{DynamicImage, RgbImage, RgbaImage, imageops};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Resolution used when the printer's own can't be found.
 pub const DPI: f32 = 300.0;
 
 #[derive(Clone, Debug)]
@@ -100,6 +101,249 @@ pub fn state(dest: &str) -> String {
                 .to_string()
         })
         .unwrap_or_else(|| "unknown (is CUPS running?)".into())
+}
+
+/// Where a printer's resolution was learnt.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum ResSource {
+    /// The driver's description (PPD) in CUPS.
+    Driver,
+    /// The printer's own report, through CUPS.
+    Printer,
+    /// Nothing found: glance's standard.
+    #[default]
+    Standard,
+}
+
+/// The resolution a printer's driver turns pages into dots at. Sheets are
+/// rendered at that resolution (or an exact fraction of it), so CUPS never
+/// resamples them: resampling by an odd factor such as 300 → 360 dpi repeats
+/// rows of pixels and puts visible steps into fine diagonal lines.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DriverRes {
+    /// Resolutions set by a choice of some option, e.g. a paper type: (key, choice, (x, y)).
+    by_choice: Vec<(String, String, (u32, u32))>,
+    /// Used when no chosen option sets one.
+    default: Option<(u32, u32)>,
+    pub source: ResSource,
+}
+
+impl DriverRes {
+    /// The resolution (x, y dpi) the driver prints at with these options.
+    pub fn native(&self, chosen: &[(String, String)]) -> Option<(u32, u32)> {
+        self.by_choice
+            .iter()
+            .filter(|(k, c, _)| chosen.iter().any(|(ck, cv)| ck == k && cv == c))
+            .map(|r| r.2)
+            .max_by_key(|&(x, y)| x.min(y))
+            .or(self.default)
+    }
+}
+
+/// Highest resolution glance renders sheets at. A full A4 sheet at 720 dpi is
+/// already 50 megapixels; finer drivers get an exact fraction of theirs.
+pub const MAX_DPI: u32 = 720;
+
+/// The resolution to render sheets at for a driver printing at `native`: the
+/// driver's own (the finer axis' coarser twin, e.g. 1440×720 → 720), divided by
+/// a whole number when above `MAX_DPI`, so the driver only ever repeats pixels
+/// evenly.
+pub fn sheet_dpi(native: Option<(u32, u32)>) -> u32 {
+    let Some((x, y)) = native else {
+        return DPI as u32;
+    };
+    let r = x.min(y);
+    if r < 150 {
+        return DPI as u32;
+    }
+    (1..)
+        .map(|n| r / n)
+        .find(|&d| d <= MAX_DPI)
+        .unwrap_or(DPI as u32)
+}
+
+/// Find out what resolution `dest` prints at: from its driver description in
+/// CUPS, else from what the printer reports.
+pub fn driver_res(dest: &str) -> DriverRes {
+    let base = dest.split('/').next().unwrap_or(dest);
+    if let Some(ppd) = fetch_ppd(base) {
+        let r = parse_ppd_res(&ppd);
+        if r.default.is_some() || !r.by_choice.is_empty() {
+            return r;
+        }
+    }
+    let reported = reported_res(&run(
+        "ipptool",
+        &[
+            "-tv",
+            &format!("ipp://localhost/printers/{base}"),
+            "get-printer-attributes.test",
+        ],
+    ))
+    .or_else(|| ask_device(base));
+    match reported {
+        Some(r) => DriverRes {
+            by_choice: vec![],
+            default: Some(r),
+            source: ResSource::Printer,
+        },
+        None => DriverRes::default(),
+    }
+}
+
+/// `printer-resolution-default` in ipptool's output.
+fn reported_res(out: &Option<String>) -> Option<(u32, u32)> {
+    out.as_ref()?
+        .lines()
+        .find(|l| l.trim_start().starts_with("printer-resolution-default "))
+        .and_then(|l| l.split_once("= "))
+        .and_then(|(_, v)| parse_dpi(v.trim()))
+}
+
+/// Ask the printer itself, for a printer found on the network that CUPS has
+/// no queue for yet (it makes one only when printing).
+fn ask_device(base: &str) -> Option<(u32, u32)> {
+    let opts = run("lpoptions", &["-p", base])?;
+    let uri = opts
+        .split_whitespace()
+        .find_map(|o| o.strip_prefix("device-uri="))?
+        .to_string();
+    let attrs = "get-printer-attributes.test";
+    if uri.starts_with("ipp://") || uri.starts_with("ipps://") {
+        return reported_res(&run("ipptool", &["-T", "5", "-tv", &uri, attrs]));
+    }
+    // dnssd://<name>._ipps._tcp.local/?uuid=…: look the name up, then ask.
+    let host = uri.strip_prefix("dnssd://")?.split('/').next()?;
+    let name = percent_decode(host.split("._ipp").next()?);
+    let pattern: String = name
+        .chars()
+        .flat_map(|c| {
+            let special = "\\^$.|?*+()[]{}".contains(c);
+            special.then_some('\\').into_iter().chain([c])
+        })
+        .collect();
+    let out = run(
+        "ippfind",
+        &[
+            "-T",
+            "4",
+            "--name",
+            &format!("^{pattern}$"),
+            "_ipps._tcp",
+            "_ipp._tcp",
+            "--exec",
+            "ipptool",
+            "-T",
+            "5",
+            "-tv",
+            "{}",
+            attrs,
+            ";",
+        ],
+    );
+    reported_res(&out)
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && let Some(v) = s
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The queue's PPD, from the local CUPS server (the files under /etc/cups are
+/// readable only by root).
+fn fetch_ppd(base: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+    let addr = "127.0.0.1:631".parse().ok()?;
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    write!(
+        s,
+        "GET /printers/{base}.ppd HTTP/1.0\r\nHost: localhost\r\n\r\n"
+    )
+    .ok()?;
+    let mut body = Vec::new();
+    s.read_to_end(&mut body).ok()?;
+    let text = String::from_utf8_lossy(&body);
+    let (head, ppd) = text.split_once("\r\n\r\n")?;
+    head.starts_with("HTTP/1.")
+        .then_some(())
+        .filter(|_| head.split_whitespace().nth(1) == Some("200"))?;
+    ppd.starts_with("*PPD-Adobe").then(|| ppd.to_string())
+}
+
+/// Resolutions in a PPD: `*DefaultResolution`, the choices of a `Resolution`
+/// option, and any choice whose code sets `HWResolution` (Epson's paper types do).
+fn parse_ppd_res(ppd: &str) -> DriverRes {
+    let mut r = DriverRes {
+        source: ResSource::Driver,
+        ..Default::default()
+    };
+    for line in ppd.lines() {
+        let Some(l) = line.strip_prefix('*') else {
+            continue;
+        };
+        if let Some(v) = l.strip_prefix("DefaultResolution:") {
+            r.default = parse_dpi(v.trim());
+            continue;
+        }
+        // `Key Choice/Label: "code"`
+        let Some((head, code)) = l.split_once(':') else {
+            continue;
+        };
+        let Some((key, choice)) = head.split_once(' ') else {
+            continue;
+        };
+        let choice = choice.split('/').next().unwrap_or(choice).trim();
+        let res = hw_resolution(code).or_else(|| {
+            if key == "Resolution" {
+                parse_dpi(choice)
+            } else {
+                None
+            }
+        });
+        if let Some(res) = res {
+            r.by_choice.push((key.to_string(), choice.to_string(), res));
+        }
+    }
+    r
+}
+
+/// `HWResolution[360 360]` in PostScript code.
+fn hw_resolution(code: &str) -> Option<(u32, u32)> {
+    let rest = code.split_once("HWResolution")?.1;
+    let inner = rest.trim_start().strip_prefix('[')?.split(']').next()?;
+    let mut n = inner.split_whitespace().map(|v| v.parse::<f32>().ok());
+    let (x, y) = (n.next()??, n.next()??);
+    Some((x.round() as u32, y.round() as u32))
+}
+
+/// "300dpi", "600x1200dpi" or "360" → (x, y).
+fn parse_dpi(s: &str) -> Option<(u32, u32)> {
+    let s = s.trim().trim_end_matches("dpi");
+    match s.split_once('x') {
+        Some((x, y)) => Some((x.parse().ok()?, y.parse().ok()?)),
+        None => {
+            let v = s.parse().ok()?;
+            Some((v, v))
+        }
+    }
 }
 
 /// How drivers mark a borderless paper size at the end of its name.
@@ -431,6 +675,8 @@ pub struct Job {
     pub copies: u32,
     /// Print in black & white: the photos are sent in greys.
     pub mono: bool,
+    /// Resolution the sheets are rendered at.
+    pub dpi: u32,
 }
 
 /// Render every sheet at full quality and send them to CUPS as one job.
@@ -457,7 +703,13 @@ pub fn run_job(job: &Job, progress: impl Fn(String)) -> Result<String, String> {
     }
     let res = submit(&job.dest, &options, job.copies, &title, &tmp);
     let _ = std::fs::remove_file(&tmp);
-    res.map(|m| format!("{n} sheet{} — {m}", if n == 1 { "" } else { "s" }))
+    res.map(|m| {
+        format!(
+            "{n} sheet{} at {} dpi — {m}",
+            if n == 1 { "" } else { "s" },
+            job.dpi
+        )
+    })
 }
 
 /// Whether the printer accepts `print-color-mode=monochrome`.
@@ -486,12 +738,17 @@ fn monochrome_listed(attrs: &str) -> bool {
 /// All sheets of a job as a PDF, and the number of sheets.
 pub fn render_pdf(job: &Job, progress: &impl Fn(String)) -> Result<(Vec<u8>, usize), String> {
     let cell = area(&job.sheet);
-    let px = |mm: f32| (mm / 25.4 * DPI).round().max(1.0) as u32;
+    let dpi = job.dpi as f32;
+    let px = |mm: f32| (mm / 25.4 * dpi).round().max(1.0) as u32;
     let (pw, ph) = (px(job.sheet.paper.0), px(job.sheet.paper.1));
     let n = job.items.len();
     let mut sheets = Vec::with_capacity(n);
     for (i, (path, params)) in job.items.iter().enumerate() {
-        progress(format!("Preparing sheet {} of {n}…", i + 1));
+        progress(format!(
+            "Preparing sheet {} of {n} at {} dpi…",
+            i + 1,
+            job.dpi
+        ));
         let full =
             files::load(path, None).map_err(|e| format!("{}: {e}", files::file_name(path)))?;
         let mut photo = edit::render(&full.img, params);
@@ -499,7 +756,14 @@ pub fn render_pdf(job: &Job, progress: &impl Fn(String)) -> Result<(Vec<u8>, usi
             greyscale(&mut photo);
         }
         let mut canvas = RgbImage::from_pixel(pw, ph, image::Rgb([255, 255, 255]));
-        draw_into(&mut canvas, &photo, cell, job.sheet.scale, job.sheet.orient);
+        draw_into(
+            &mut canvas,
+            &photo,
+            cell,
+            job.sheet.scale,
+            job.sheet.orient,
+            dpi,
+        );
         let mut jpeg = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
             .encode_image(&canvas)
@@ -513,13 +777,14 @@ pub fn render_pdf(job: &Job, progress: &impl Fn(String)) -> Result<(Vec<u8>, usi
     ))
 }
 
-/// Draw `photo` into `cell` (mm) on a sheet rendered at `DPI`.
+/// Draw `photo` into `cell` (mm) on a sheet rendered at `dpi`.
 pub fn draw_into(
     canvas: &mut RgbImage,
     photo: &RgbaImage,
     cell: [f32; 4],
     scale: Scale,
     orient: Orient,
+    dpi: f32,
 ) {
     let pl = place_in(
         photo.width() as f32,
@@ -548,7 +813,7 @@ pub fn draw_into(
     let rgb = DynamicImage::ImageRgba8(crop).into_rgb8();
     // Edges are rounded to whole pixels and the size taken between them, so a
     // photo placed at the paper edge starts at pixel 0 and reaches the far edge.
-    let pos = |mm: f32| (mm / 25.4 * DPI).round().max(0.0) as u32;
+    let pos = |mm: f32| (mm / 25.4 * dpi).round().max(0.0) as u32;
     let [x, y, w, h] = pl.dest;
     let (x0, y0) = (pos(x), pos(y));
     let (x1, y1) = (pos(x + w).max(x0 + 1), pos(y + h).max(y0 + 1));
@@ -706,6 +971,50 @@ fn write_pdf(sheets: &[(Vec<u8>, u32, u32)], page_w: f32, page_h: f32) -> Vec<u8
 mod tests {
     use super::*;
 
+    #[test]
+    fn ppd_resolution_epson_paper_types() {
+        // Epson's escpr2 PPD sets the resolution per paper type.
+        let ppd = "*PPD-Adobe: \"4.3\"\n\
+*DefaultMediaType: PMPHOTO_NORMAL\n\
+*MediaType PLAIN_HIGH/Plain paper-Best Quality: \"<</HWResolution[360 360]>>setpagedevice\"\n\
+*MediaType PMPHOTO_NORMAL/Epson Premium Glossy-Standard: \"<</HWResolution[360 360]>>setpagedevice\"\n\
+*MediaType FINE/Fine: \"<</HWResolution[720 720]>>setpagedevice\"\n";
+        let r = parse_ppd_res(ppd);
+        assert_eq!(r.source, ResSource::Driver);
+        let pick = |v: &str| r.native(&[("MediaType".into(), v.into())]);
+        assert_eq!(pick("PMPHOTO_NORMAL"), Some((360, 360)));
+        assert_eq!(pick("FINE"), Some((720, 720)));
+        assert_eq!(pick("UNKNOWN"), None);
+    }
+
+    #[test]
+    fn ppd_resolution_option_and_default() {
+        let ppd = "*PPD-Adobe: \"4.3\"\n\
+*DefaultResolution: 600dpi\n\
+*Resolution 300dpi/300 DPI: \"\"\n\
+*Resolution 1200x600dpi/High: \"\"\n";
+        let r = parse_ppd_res(ppd);
+        assert_eq!(r.native(&[]), Some((600, 600)));
+        assert_eq!(
+            r.native(&[("Resolution".into(), "1200x600dpi".into())]),
+            Some((1200, 600))
+        );
+    }
+
+    #[test]
+    fn sheet_dpi_is_an_exact_fraction_of_the_driver() {
+        assert_eq!(sheet_dpi(Some((360, 360))), 360);
+        assert_eq!(sheet_dpi(Some((600, 600))), 600);
+        assert_eq!(sheet_dpi(Some((1200, 600))), 600);
+        assert_eq!(sheet_dpi(Some((1440, 720))), 720);
+        assert_eq!(sheet_dpi(Some((5760, 1440))), 720);
+        assert_eq!(sheet_dpi(Some((1200, 1200))), 600);
+        assert_eq!(sheet_dpi(Some((4800, 1200))), 600);
+        assert_eq!(sheet_dpi(None), 300);
+        assert_eq!(parse_dpi("600x1200dpi"), Some((600, 1200)));
+        assert_eq!(parse_dpi("360dpi"), Some((360, 360)));
+    }
+
     fn sheet(paper: (f32, f32), scale: Scale) -> Sheet {
         Sheet {
             paper,
@@ -740,7 +1049,7 @@ mod tests {
         let px = |mm: f32| (mm / 25.4 * DPI).round() as u32;
         let mut page =
             image::RgbImage::from_pixel(px(101.6), px(152.4), image::Rgb([255, 255, 255]));
-        draw_into(&mut page, &photo, cell, Scale::Fill, Orient::Auto);
+        draw_into(&mut page, &photo, cell, Scale::Fill, Orient::Auto, DPI);
         let mid = page.get_pixel(page.width() / 2, page.height() / 2).0;
         assert_eq!(mid, [10, 20, 30], "photo covers the middle of the sheet");
     }
@@ -859,7 +1168,7 @@ mod tests {
         let mut canvas = RgbImage::from_pixel(pw, ph, image::Rgb([255, 255, 255]));
         let photo = RgbaImage::from_pixel(400, 300, image::Rgba([0, 0, 0, 255]));
         let cell = [0.0, 0.0, 101.6, 152.4];
-        draw_into(&mut canvas, &photo, cell, Scale::Fill, Orient::Auto);
+        draw_into(&mut canvas, &photo, cell, Scale::Fill, Orient::Auto, DPI);
         for (x, y) in [(0, 0), (pw - 1, 0), (0, ph - 1), (pw - 1, ph - 1)] {
             assert_eq!(canvas.get_pixel(x, y).0, [0, 0, 0], "corner ({x}, {y})");
         }
@@ -904,6 +1213,7 @@ mod tests {
             options: vec![],
             copies: 1,
             mono: false,
+            dpi: 300,
         };
         let (pdf, n) = render_pdf(&job, &|_| {}).unwrap();
         assert_eq!(n, 3);
@@ -936,5 +1246,63 @@ mod tests {
             "three pages"
         );
         let _ = std::fs::remove_dir_all(&generated);
+    }
+}
+
+#[cfg(test)]
+mod live {
+    /// Prints what glance finds for each local printer (run with --ignored).
+    #[test]
+    #[ignore]
+    fn show_printer_resolutions() {
+        for d in super::destinations().0 {
+            let r = super::driver_res(&d);
+            let opts: Vec<(String, String)> = super::options(&d)
+                .into_iter()
+                .map(|o| (o.key, o.values[o.default].clone()))
+                .collect();
+            let n = r.native(&opts);
+            println!(
+                "{d}: {:?} native {:?} → sheet {} dpi",
+                r.source,
+                n,
+                super::sheet_dpi(n)
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod pipeline {
+    /// Writes the PDF glance would send for $GLANCE_PHOTO at $GLANCE_DPI on
+    /// 10×15 borderless paper to $GLANCE_OUT (run with --ignored).
+    #[test]
+    #[ignore]
+    fn write_sheet_pdf() {
+        let (Ok(photo), Ok(out), Ok(dpi)) = (
+            std::env::var("GLANCE_PHOTO"),
+            std::env::var("GLANCE_OUT"),
+            std::env::var("GLANCE_DPI"),
+        ) else {
+            return;
+        };
+        let paper = std::env::var("GLANCE_PAPER").unwrap_or("101.6x152.4".into());
+        let (w, h) = paper.split_once('x').unwrap();
+        let job = super::Job {
+            items: vec![(photo.into(), Default::default())],
+            sheet: super::Sheet {
+                paper: (w.parse().unwrap(), h.parse().unwrap()),
+                margin: 0.0,
+                scale: super::Scale::Fill,
+                orient: super::Orient::Auto,
+            },
+            dest: String::new(),
+            options: vec![],
+            copies: 1,
+            mono: false,
+            dpi: dpi.parse().unwrap(),
+        };
+        let (pdf, _) = super::render_pdf(&job, &|_| {}).unwrap();
+        std::fs::write(out, pdf).unwrap();
     }
 }

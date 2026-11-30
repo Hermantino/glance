@@ -13,6 +13,7 @@ mod logo;
 mod print;
 mod print_ui;
 mod raw;
+mod tex;
 mod theme;
 
 use config::{Config, SaveMode};
@@ -30,6 +31,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
+use tex::Tex;
 
 /// Longest side of the images kept for on-screen display.
 const DISPLAY_MAX: u32 = 3840;
@@ -71,13 +73,6 @@ const ICON_REDO: &str = "\u{E08C}";
 const ICON_OPEN: &str = "\u{E256}";
 
 /// An image as egui takes it for a texture.
-fn color_image(img: &RgbaImage) -> egui::ColorImage {
-    egui::ColorImage::from_rgba_unmultiplied(
-        [img.width() as usize, img.height() as usize],
-        img.as_raw(),
-    )
-}
-
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
@@ -95,7 +90,7 @@ fn install_fonts(ctx: &egui::Context) {
 }
 
 struct Entry {
-    tex: TextureHandle,
+    tex: Tex,
     img: Arc<RgbaImage>,
     full: (u32, u32),
     file_size: u64,
@@ -111,19 +106,19 @@ enum Slot {
 
 enum Msg {
     Loaded(PathBuf, Result<Entry, String>),
-    Edited(PathBuf, EditParams, TextureHandle),
+    Edited(PathBuf, EditParams, Tex),
     /// Source, the edits saved, and (written file, whether its camera info was kept).
     Saved(PathBuf, EditParams, Result<(PathBuf, bool), String>),
     Printed(Result<String, String>),
     PrintProgress(String),
-    FullRes(PathBuf, EditParams, Result<TextureHandle, String>),
+    FullRes(PathBuf, EditParams, Result<Tex, String>),
     /// The Omarchy theme was switched (None: no longer on an Omarchy theme).
     Theme(Option<theme::Palette>),
     Ink(String, Vec<(String, i32, [u8; 3])>),
     /// CUPS destinations and the default one (asked once, in the background).
     Printers(Vec<String>, Option<String>),
     /// Options and status of one destination.
-    PrinterOptions(String, Vec<PpdOption>, String),
+    PrinterOptions(String, Vec<PpdOption>, String, print::DriverRes),
     Thumb(PathBuf, Result<(RgbaImage, (u32, u32)), String>),
     /// The file chooser closed: what was picked, if anything.
     Picked(Option<PathBuf>),
@@ -137,13 +132,13 @@ enum Msg {
 struct Thumb {
     img: RgbaImage,
     full: (u32, u32),
-    tex: TextureHandle,
+    tex: Tex,
     /// Edits the texture currently shows.
     shown: EditParams,
     /// The photo is black & white.
     bw: bool,
     /// The photo in greys with these edits, for the black & white print preview.
-    grey: Option<(EditParams, TextureHandle)>,
+    grey: Option<(EditParams, Tex)>,
 }
 
 struct App {
@@ -159,7 +154,7 @@ struct App {
     /// Browsing direction: 1 forward, -1 backward.
     direction: isize,
     edits: HashMap<PathBuf, EditParams>,
-    edited_tex: HashMap<PathBuf, (EditParams, TextureHandle)>,
+    edited_tex: HashMap<PathBuf, (EditParams, Tex)>,
     tx: mpsc::Sender<Msg>,
     rx: mpsc::Receiver<Msg>,
     zoom: f32,
@@ -190,7 +185,7 @@ struct App {
     queue_scrolled: Option<PathBuf>,
     /// Full-resolution texture of the current photo, loaded only when zoomed in
     /// past the display copy: (photo, None while loading).
-    fullres: Option<(PathBuf, EditParams, Option<TextureHandle>)>,
+    fullres: Option<(PathBuf, EditParams, Option<Tex>)>,
     /// Zoom asked for from the status-bar menu or keys: 0 = fit, else percent.
     zoom_request: Option<f32>,
     /// When the zoom last changed, and when the full-resolution photo arrived (for the zoom label).
@@ -201,7 +196,7 @@ struct App {
     thumbs: HashMap<PathBuf, Option<Thumb>>,
     /// CUPS answers can take a second each, so they're fetched in the background and kept.
     printers: Option<(Vec<String>, Option<String>)>,
-    printer_options: HashMap<String, (Vec<PpdOption>, String)>,
+    printer_options: HashMap<String, (Vec<PpdOption>, String, print::DriverRes)>,
     /// Drags the shown photo out of the window (Wayland only).
     dnd: Option<dnd::Dnd>,
     /// Where the drag out of the window started, to release egui's button there
@@ -319,7 +314,8 @@ impl App {
             ctx.request_repaint();
             if let Some(d) = first {
                 let (opts, state) = (print::options(&d), print::state(&d));
-                let _ = tx.send(Msg::PrinterOptions(d, opts, state));
+                let res = print::driver_res(&d);
+                let _ = tx.send(Msg::PrinterOptions(d, opts, state, res));
                 ctx.request_repaint();
             }
         });
@@ -503,8 +499,7 @@ impl App {
                     .contains(&path)
             };
             let res = files::load_wanted(&path, Some(DISPLAY_MAX), &still_wanted).map(|l| {
-                let ci = color_image(&l.img);
-                let tex = ctx.load_texture(files::file_name(&path), ci, TEX);
+                let tex = Tex::new(&ctx, &files::file_name(&path), &l.img);
                 let file_size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                 let full = (l.full_w, l.full_h);
                 Entry {
@@ -679,13 +674,14 @@ impl App {
                     self.printers = Some((dests, default));
                     self.print_fill_dests();
                 }
-                Msg::PrinterOptions(dest, opts, state) => {
+                Msg::PrinterOptions(dest, opts, state, res) => {
                     if let Some(pu) = self.printing.as_mut()
                         && pu.dests.get(pu.dest) == Some(&dest)
                     {
-                        pu.apply_options(&dest, opts.clone(), state.clone(), &self.config);
+                        let (o, s, r) = (opts.clone(), state.clone(), res.clone());
+                        pu.apply_options(&dest, o, s, r, &self.config);
                     }
-                    self.printer_options.insert(dest, (opts, state));
+                    self.printer_options.insert(dest, (opts, state, res));
                 }
                 Msg::Ink(dest, levels) => {
                     if let Some(p) = &mut self.printing
@@ -711,8 +707,7 @@ impl App {
                 }
                 Msg::Thumb(path, res) => {
                     let t = res.ok().map(|(img, full)| {
-                        let ci = color_image(&img);
-                        let tex = self.ctx.load_texture("thumb", ci, TEX);
+                        let tex = Tex::new(&self.ctx, "thumb", &img);
                         Thumb {
                             bw: print::is_greyscale(&img),
                             img,
@@ -740,14 +735,13 @@ impl App {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         rayon::spawn(move || {
             let out = edit::render(&img, &params);
-            let ci = color_image(&out);
-            let tex = ctx.load_texture("edited", ci, TEX);
+            let tex = Tex::new(&ctx, "edited", &out);
             let _ = tx.send(Msg::Edited(path, params, tex));
             ctx.request_repaint();
         });
     }
 
-    fn shown_texture(&self, path: &Path, e: &Entry) -> TextureHandle {
+    fn shown_texture(&self, path: &Path, e: &Entry) -> Tex {
         match (self.edits.get(path), self.edited_tex.get(path)) {
             (Some(p), Some((q, t))) if p == q => t.clone(),
             _ => e.tex.clone(),
@@ -777,7 +771,7 @@ impl App {
     }
 
     /// A texture showing `path` with its current edits, from whatever is loaded.
-    fn preview_tex(&mut self, path: &Path) -> Option<TextureHandle> {
+    fn preview_tex(&mut self, path: &Path) -> Option<Tex> {
         let params = self.edits.get(path).copied().unwrap_or_default();
         if let Some((q, t)) = self.edited_tex.get(path)
             && *q == params
@@ -793,14 +787,14 @@ impl App {
         let t = self.thumbs.get_mut(path)?.as_mut()?;
         if t.shown != params {
             let out = edit::render(&t.img, &params);
-            t.tex.set(color_image(&out), TEX);
+            t.tex.set(&out);
             t.shown = params;
         }
         Some(t.tex.clone())
     }
 
     /// Like `preview_tex`, in greys (from the small preview).
-    fn preview_grey_tex(&mut self, path: &Path) -> Option<TextureHandle> {
+    fn preview_grey_tex(&mut self, path: &Path) -> Option<Tex> {
         let params = self.edits.get(path).copied().unwrap_or_default();
         self.ensure_thumb(path);
         let t = self.thumbs.get_mut(path)?.as_mut()?;
@@ -811,7 +805,7 @@ impl App {
         }
         let mut out = edit::render(&t.img, &params);
         print::greyscale(&mut out);
-        let tex = self.ctx.load_texture("thumb-grey", color_image(&out), TEX);
+        let tex = Tex::new(&self.ctx, "thumb-grey", &out);
         t.grey = Some((params, tex.clone()));
         Some(tex)
     }
@@ -1146,8 +1140,9 @@ impl App {
                         let sz = t.size_vec2();
                         let k = (r.width() / sz.x).min(r.height() / sz.y);
                         let full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                        let ppp = ui.ctx().pixels_per_point();
                         ui.painter().image(
-                            t.id(),
+                            t.id_for(k * ppp),
                             Rect::from_center_size(r.center(), sz * k),
                             full,
                             Color32::WHITE,
@@ -1426,8 +1421,7 @@ impl App {
                                     } else {
                                         l.img
                                     };
-                                    let ci = color_image(&img);
-                                    ctx.load_texture("full", ci, TEX)
+                                    Tex::new(&ctx, "full", &img)
                                 });
                             let _ = tx.send(Msg::FullRes(p, params, res));
                             ctx.request_repaint();
@@ -1436,7 +1430,7 @@ impl App {
                     _ => {}
                 }
                 painter.image(
-                    tex.id(),
+                    tex.id_for(img_rect.width() * ppp / tex.size_vec2().x),
                     img_rect,
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                     Color32::WHITE,

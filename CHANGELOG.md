@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - glance asks before quitting when photos have unsaved edits. If a save or print is still under way, it finishes first, then glance quits.
 - New photos in the folder (a darktable export, an SD card import) show up when you come back to the glance window, or press F5. The photo you're viewing stays on screen, zoom included.
+- Print resolution: the print dialog shows the resolution the sheets will be sent at, found from the printer's driver (or the printer itself), with Auto and a choice of 300, 360, 600 or 720 dpi, remembered per printer. Progress and the "Sent to printer" message say which was used.
+- Double-click a slider (rotation, exposure, gamma, JPEG quality) to put it back to its default. One Ctrl+Z brings the value back.
 
 ### Changed
 - Dialogs have one clearer look: a title with a line under it, the message, and the buttons at the bottom right, with the main one highlighted (red when something would be lost). Esc cancels, and Enter presses the main button, except Print, which takes a click. In a small window the message scrolls, so the buttons stay in view.
@@ -26,6 +28,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Preferences are written through a temporary file, so a crash while saving them can't reset them all.
 - "Print 1 photos…" in the queue panel now reads "Print 1 photo…".
 - A photo dropped onto glance while editing or printing no longer opens later by surprise; glance says to finish first.
+- Prints are sharper on fine lines (wires, branches, text). Sheets used to be prepared at 300 dpi whatever the printer; drivers that print at another resolution (Epson's print at 360 dpi) stretched them by repeating rows of pixels, which put small steps in diagonal lines. Sheets are now prepared at the driver's own resolution.
+- Photos shown smaller than their size (fitted to the window, in Edit, in the print preview and queue) no longer turn thin lines jagged or dotted: glance keeps smaller smoothed copies and shows the one that matches the screen.
 - Browsing quickly through HEIF photos (Fujifilm `.HIF`, iPhone `.HEIC`) skips the ones you've already passed instead of decoding each one.
 
 ## [0.1.5] - 2026-11-28

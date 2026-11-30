@@ -2,13 +2,14 @@
 use crate::config::Config;
 use crate::dialog::{Dialog, Kind};
 use crate::print::{self, Orient, PpdOption, Scale, Sheet};
+use crate::tex::Tex;
 use crate::theme;
 use crate::{App, ICON_DROP, ICON_NEXT, ICON_PREV, ICON_PRINT, Msg};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use std::path::PathBuf;
 
 /// A photo in the print preview: path, edited size in pixels (if known), texture (if loaded).
-type PreviewItem = (PathBuf, Option<(f32, f32)>, Option<TextureHandle>);
+type PreviewItem = (PathBuf, Option<(f32, f32)>, Option<Tex>);
 
 pub(crate) struct PrintUi {
     /// Photos to print, in order.
@@ -35,6 +36,10 @@ pub(crate) struct PrintUi {
     pub(crate) busy: bool,
     pub(crate) progress: Option<String>,
     pub(crate) error: Option<String>,
+    /// The resolution this printer's driver prints at, as found out.
+    pub(crate) res: print::DriverRes,
+    /// Resolution chosen by hand; None renders at the driver's own.
+    pub(crate) dpi: Option<u32>,
 }
 
 impl App {
@@ -64,6 +69,8 @@ impl App {
             busy: false,
             progress: None,
             error: None,
+            res: print::DriverRes::default(),
+            dpi: None,
         };
         self.printing = Some(ui);
         self.print_fill_dests();
@@ -110,8 +117,8 @@ impl App {
             let _ = tx.send(Msg::Ink(d2, levels));
             ctx.request_repaint();
         });
-        if let Some((opts, state)) = self.printer_options.get(&d).cloned() {
-            pu.apply_options(&d, opts, state, &self.config);
+        if let Some((opts, state, res)) = self.printer_options.get(&d).cloned() {
+            pu.apply_options(&d, opts, state, res, &self.config);
         } else {
             pu.loading = true;
             pu.opts.clear();
@@ -119,7 +126,8 @@ impl App {
             let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
             std::thread::spawn(move || {
                 let (opts, state) = (print::options(&d), print::state(&d));
-                let _ = tx.send(Msg::PrinterOptions(d, opts, state));
+                let res = print::driver_res(&d);
+                let _ = tx.send(Msg::PrinterOptions(d, opts, state, res));
                 ctx.request_repaint();
             });
         }
@@ -308,6 +316,21 @@ impl App {
                             ui.label("Copies");
                             ui.add(egui::DragValue::new(&mut pu.copies).range(1..=99));
                             ui.end_row();
+                            if !pu.opts.is_empty() {
+                                ui.label("Resolution");
+                                let old = pu.dpi;
+                                resolution_combo(ui, &mut pu);
+                                if pu.dpi != old
+                                    && let Some(d) = pu.dests.get(pu.dest)
+                                {
+                                    match pu.dpi {
+                                        Some(v) => self.config.print_dpi.insert(d.clone(), v),
+                                        None => self.config.print_dpi.remove(d),
+                                    };
+                                    self.config.save();
+                                }
+                                ui.end_row();
+                            }
                         });
 
                     let colour = print::colour_option(&pu.opts).map(|c| c.0);
@@ -367,6 +390,7 @@ impl App {
                 options,
                 copies: pu.copies,
                 mono: pu.is_mono(),
+                dpi: pu.sheet_dpi(),
             };
             let (tx, ctx2) = (self.tx.clone(), ctx.clone());
             std::thread::spawn(move || {
@@ -386,6 +410,43 @@ impl App {
             }
         }
     }
+}
+
+/// Resolutions offered besides the driver's own.
+const DPI_CHOICES: [u32; 4] = [300, 360, 600, 720];
+
+/// Auto (the driver's resolution, and where it was learnt) or a fixed one.
+fn resolution_combo(ui: &mut egui::Ui, pu: &mut PrintUi) {
+    let auto = print::sheet_dpi(pu.native());
+    let from = match pu.res.source {
+        print::ResSource::Driver => "matches the printer driver",
+        print::ResSource::Printer => "reported by the printer",
+        print::ResSource::Standard => "printer didn't say",
+    };
+    let label = |d: Option<u32>| match d {
+        None => format!("Auto · {auto} dpi ({from})"),
+        Some(v) => format!("{v} dpi"),
+    };
+    ui.vertical(|ui| {
+        egui::ComboBox::from_id_salt("dpi")
+            .width(330.0)
+            .selected_text(label(pu.dpi))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut pu.dpi, None, label(None));
+                for v in DPI_CHOICES {
+                    ui.selectable_value(&mut pu.dpi, Some(v), label(Some(v)));
+                }
+            });
+        if let (Some(v), Some((nx, ny))) = (pu.dpi, pu.native()) {
+            let n = nx.min(ny);
+            if n % v != 0 && v != auto {
+                ui.weak(format!(
+                    "The driver prints at {n} dpi: {v} dpi will be resampled to it, \
+                     which can put small steps in fine lines."
+                ));
+            }
+        }
+    });
 }
 
 fn dest_label(d: &str) -> String {
@@ -533,7 +594,14 @@ fn draw_print_preview(ui: &egui::Ui, rect: Rect, pu: &PrintUi, items: &[PreviewI
         });
         match &items[*ii].2 {
             Some(t) => {
-                let mut mesh = egui::Mesh::with_texture(t.id());
+                // Screen pixels per texture pixel, along the photo's width on paper.
+                let tex_w = if pl.rotate {
+                    t.size_vec2().y
+                } else {
+                    t.size_vec2().x
+                };
+                let scale = s * ui.ctx().pixels_per_point() * dw / (tex_w * sw).max(1.0);
+                let mut mesh = egui::Mesh::with_texture(t.id_for(scale));
                 for (c, uv) in corners.iter().zip(uvs) {
                     mesh.vertices.push(egui::epaint::Vertex {
                         pos: tx(c.0, c.1),
@@ -567,7 +635,7 @@ fn draw_print_preview(ui: &egui::Ui, rect: Rect, pu: &PrintUi, items: &[PreviewI
         Color32::LIGHT_GRAY
     };
     if min_dpi < f32::MAX {
-        info.push_str(&format!(" · {:.0} dpi", min_dpi));
+        info.push_str(&format!(" · photo {:.0} ppi", min_dpi));
     }
     painter.text(
         rect.center_bottom() - Vec2::new(0.0, 4.0),
@@ -585,8 +653,11 @@ impl PrintUi {
         dest: &str,
         opts: Vec<PpdOption>,
         state: String,
+        res: print::DriverRes,
         config: &Config,
     ) {
+        self.res = res;
+        self.dpi = config.print_dpi.get(dest).copied();
         self.opts = opts;
         self.sel = self.opts.iter().map(|o| o.default).collect();
         // Use what was chosen last time with this printer/preset.
@@ -602,6 +673,25 @@ impl PrintUi {
         }
         self.state = state;
         self.loading = false;
+    }
+
+    /// The options as chosen now, as (key, value).
+    fn chosen(&self) -> Vec<(String, String)> {
+        self.opts
+            .iter()
+            .zip(&self.sel)
+            .map(|(o, &s)| (o.key.clone(), o.values[s].clone()))
+            .collect()
+    }
+
+    /// The driver's resolution with the options chosen now (it can depend on the paper type).
+    pub(crate) fn native(&self) -> Option<(u32, u32)> {
+        self.res.native(&self.chosen())
+    }
+
+    /// The resolution sheets will be rendered at.
+    pub(crate) fn sheet_dpi(&self) -> u32 {
+        self.dpi.unwrap_or_else(|| print::sheet_dpi(self.native()))
     }
 
     pub(crate) fn is_mono(&self) -> bool {

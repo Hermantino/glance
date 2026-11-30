@@ -2,13 +2,14 @@
 use crate::config::SaveMode;
 use crate::dialog::{self, Kind};
 use crate::edit::{self, EditParams, Geo};
+use crate::tex::Tex;
 use crate::theme;
 use crate::{
     App, EDIT_MAX, ICON_CCW, ICON_CHECK, ICON_CW, ICON_EYE, ICON_PRINT, ICON_REDO, ICON_ROTATE,
-    ICON_SAVE, ICON_UNDO, TEX, color_image, files,
+    ICON_SAVE, ICON_UNDO, files,
 };
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Key, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2,
+    self, Align2, Color32, CursorIcon, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2,
 };
 use image::RgbaImage;
 use std::path::PathBuf;
@@ -65,7 +66,7 @@ pub(crate) struct EditState {
     pub(crate) path: PathBuf,
     pub(crate) params: EditParams,
     pub(crate) base: RgbaImage,
-    pub(crate) tex: TextureHandle,
+    pub(crate) tex: Tex,
     pub(crate) tone_shown: (f32, f32),
     /// Crop in canvas pixels of `base`.
     pub(crate) crop: [f32; 4],
@@ -77,7 +78,7 @@ pub(crate) struct EditState {
     /// Full-resolution image size, before quarter turns.
     pub(crate) full: (f32, f32),
     /// The unedited photo, for the before/after comparison.
-    pub(crate) orig_tex: TextureHandle,
+    pub(crate) orig_tex: Tex,
     /// Showing the original (held B key or compare button).
     pub(crate) before: bool,
     /// Before/after forced on by the demo tour.
@@ -132,9 +133,8 @@ impl App {
         let params = self.edits.get(&path).copied().unwrap_or_default();
         // (Looks inside TIFF/PNG files for 16 bits: once, here, not every frame.)
         let copy_only = files::read_only_format(&path);
-        let ci = color_image(&base);
-        let tex = self.ctx.load_texture("edit", ci.clone(), TEX);
-        let orig_tex = self.ctx.load_texture("edit-orig", ci, TEX);
+        let tex = Tex::new(&self.ctx, "edit", &base);
+        let orig_tex = Tex::new(&self.ctx, "edit-orig", &base);
         let (cw, ch) = edit::canvas_size(base.width() as f32, base.height() as f32, params.quarter);
         let crop = match params.crop {
             Some([x, y, w, h]) => [x * cw, y * ch, w * cw, h * ch],
@@ -373,8 +373,7 @@ impl EditState {
         if !self.params.tone_is_identity() {
             edit::apply_lut(&mut img, &edit::lut(want.0, want.1));
         }
-        let ci = color_image(&img);
-        self.tex.set(ci, TEX);
+        self.tex.set(&img);
         self.tone_shown = want;
         ctx.request_repaint();
     }
@@ -553,8 +552,9 @@ impl EditState {
             let view = rect.shrink(44.0);
             let sz = Vec2::new(self.base.width() as f32, self.base.height() as f32);
             let k = (view.width() / sz.x).min(view.height() / sz.y);
+            let ppp = ui.ctx().pixels_per_point();
             painter.image(
-                self.orig_tex.id(),
+                self.orig_tex.id_for(k * ppp),
                 Rect::from_center_size(view.center(), sz * k),
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
@@ -581,7 +581,8 @@ impl EditState {
         // The image, turned by quarter turns + free angle about the canvas centre.
         let (bw, bh) = (self.base.width() as f32 * s, self.base.height() as f32 * s);
         let center = to_screen(g.cw / 2.0, g.ch / 2.0);
-        let mut mesh = egui::Mesh::with_texture(self.tex.id());
+        let ppp = ui.ctx().pixels_per_point();
+        let mut mesh = egui::Mesh::with_texture(self.tex.id_for(s * ppp));
         mesh.add_rect_with_uv(
             Rect::from_center_size(center, Vec2::new(bw, bh)),
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),

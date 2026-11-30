@@ -25,6 +25,8 @@ pub struct Config {
     pub thirds: bool,
     /// Printer options last used with each printer or preset (e.g. paper type, feeder).
     pub print_options: BTreeMap<String, BTreeMap<String, String>>,
+    /// Print resolution chosen by hand for a printer or preset (absent: the driver's own).
+    pub print_dpi: BTreeMap<String, u32>,
 }
 
 impl Default for Config {
@@ -36,6 +38,7 @@ impl Default for Config {
             last_printer: None,
             thirds: true,
             print_options: BTreeMap::new(),
+            print_dpi: BTreeMap::new(),
         }
     }
 }
