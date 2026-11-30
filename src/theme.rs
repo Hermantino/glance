@@ -293,9 +293,11 @@ mod slider_tests {
             ..Default::default()
         };
         let mut rect = Rect::NOTHING;
-        let _ = ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input, |ui| {
             rect = slider(ui, v, 1.0, |v| egui::Slider::new(v, 0.0..=4.0)).rect;
         });
+        // No GPU here to upload the font texture to (debug builds check this).
+        out.textures_delta.clear();
         rect
     }
 
