@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-11-30
+
 ### Added
 - glance asks before quitting when photos have unsaved edits. If a save or print is still under way, it finishes first, then glance quits.
 - New photos in the folder (a darktable export, an SD card import) show up when you come back to the glance window, or press F5. The photo you're viewing stays on screen, zoom included.
@@ -101,7 +103,8 @@ First public release.
 - Photo details panel: file facts plus camera, lens, exposure, date and location from EXIF, including RAW files.
 - RAW files show the camera's embedded preview; "Develop RAW…" opens them in an installed RAW developer.
 
-[Unreleased]: https://github.com/Hermantino/glance/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/Hermantino/glance/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/Hermantino/glance/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/Hermantino/glance/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Hermantino/glance/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Hermantino/glance/compare/v0.1.2...v0.1.3
