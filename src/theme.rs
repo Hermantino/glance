@@ -144,16 +144,35 @@ pub fn watch(changed: impl Fn(Option<Palette>) + Send + 'static) {
 
 /// A slider with a track that stands out from the panel (egui draws the track
 /// in the colour of an idle button, which nearly disappears on dark themes)
-/// and a round handle.
-pub fn slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) -> egui::Response {
-    ui.scope(|ui| {
-        let v = ui.visuals_mut();
-        let track = mix(v.panel_fill, v.widgets.noninteractive.fg_stroke.color, 0.3);
-        v.widgets.inactive.bg_fill = track;
-        v.widgets.inactive.fg_stroke.color = v.strong_text_color();
-        ui.add(slider.handle_shape(egui::style::HandleShape::Circle))
-    })
-    .inner
+/// and a round handle. Double-clicking the track puts `value` back to `default`.
+pub fn slider<N: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut N,
+    default: N,
+    make: impl FnOnce(&mut N) -> egui::Slider<'_>,
+) -> egui::Response {
+    let mut response = ui
+        .scope(|ui| {
+            let v = ui.visuals_mut();
+            let track = mix(v.panel_fill, v.widgets.noninteractive.fg_stroke.color, 0.3);
+            v.widgets.inactive.bg_fill = track;
+            v.widgets.inactive.fg_stroke.color = v.strong_text_color();
+            ui.add(make(value).handle_shape(egui::style::HandleShape::Circle))
+        })
+        .inner;
+    // The track only senses drags, so a click on it ends a (zero-length) drag.
+    // The value box beside it senses clicks instead, so double-clicking there
+    // still edits the number rather than resetting it.
+    if response.drag_stopped()
+        && ui.input(|i| {
+            i.pointer
+                .button_double_clicked(egui::PointerButton::Primary)
+        })
+    {
+        *value = default;
+        response.mark_changed();
+    }
+    response
 }
 
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -257,5 +276,81 @@ mod tests {
             Some(10)
         );
         assert_eq!(parse_rounding("error"), None);
+    }
+}
+
+#[cfg(test)]
+mod slider_tests {
+    use super::*;
+    use egui::{Event, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+
+    /// Runs one frame with a slider at the top-left; returns its response rect.
+    fn frame(ctx: &egui::Context, t: f64, events: Vec<Event>, v: &mut f32) -> Rect {
+        let input = RawInput {
+            time: Some(t),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))),
+            events,
+            ..Default::default()
+        };
+        let mut rect = Rect::NOTHING;
+        let _ = ctx.run_ui(input, |ui| {
+            rect = slider(ui, v, 1.0, |v| egui::Slider::new(v, 0.0..=4.0)).rect;
+        });
+        rect
+    }
+
+    fn click(p: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos: p,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    fn double_click_at(ctx: &egui::Context, x_frac: f32, track: bool, v: &mut f32) {
+        let r = frame(ctx, 0.0, vec![], v);
+        let p = if track {
+            pos2(r.left() + 10.0 + (r.width() - 80.0) * x_frac, r.center().y)
+        } else {
+            pos2(r.right() - 10.0, r.center().y) // value box
+        };
+        let mut t = 1.0;
+        frame(ctx, t, vec![Event::PointerMoved(p)], v);
+        for _ in 0..2 {
+            t += 0.05;
+            frame(ctx, t, vec![click(p, true)], v);
+            t += 0.05;
+            frame(ctx, t, vec![click(p, false)], v);
+        }
+    }
+
+    #[test]
+    fn double_click_on_track_resets() {
+        let ctx = egui::Context::default();
+        let mut v = 3.5;
+        double_click_at(&ctx, 0.1, true, &mut v);
+        assert_eq!(v, 1.0);
+    }
+
+    #[test]
+    fn single_click_on_track_does_not_reset() {
+        let ctx = egui::Context::default();
+        let mut v = 3.5;
+        let r = frame(&ctx, 0.0, vec![], &mut v);
+        let p = pos2(r.left() + 20.0, r.center().y);
+        frame(&ctx, 1.0, vec![Event::PointerMoved(p)], &mut v);
+        frame(&ctx, 1.05, vec![click(p, true)], &mut v);
+        frame(&ctx, 1.1, vec![click(p, false)], &mut v);
+        assert_ne!(v, 1.0);
+        assert_ne!(v, 3.5); // the click moved it
+    }
+
+    #[test]
+    fn double_click_on_value_box_does_not_reset() {
+        let ctx = egui::Context::default();
+        let mut v = 3.5;
+        double_click_at(&ctx, 0.0, false, &mut v);
+        assert_eq!(v, 3.5);
     }
 }

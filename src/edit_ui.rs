@@ -224,8 +224,20 @@ impl App {
                 });
             egui::CentralPanel::default().show(ui, |ui| st.canvas(ui, *thirds));
             // A settled change (nothing being dragged) becomes one undo step.
-            if !ctx.input(|i| i.pointer.any_down()) {
-                st.history.record(st.snap());
+            // Wait out the double-click window first: the first click of a
+            // double-click on a slider moves it, the second resets it, and
+            // that should undo as one step, not two.
+            let window = ctx.options(|o| o.input_options.max_double_click_delay) as f32;
+            let (down, since_click) =
+                ctx.input(|i| (i.pointer.any_down(), i.pointer.time_since_last_click()));
+            if !down {
+                if since_click < window {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f32(
+                        window - since_click + 0.01,
+                    ));
+                } else {
+                    st.history.record(st.snap());
+                }
             }
             st.refresh_tone(&ctx);
         }
@@ -423,13 +435,12 @@ impl EditState {
         ui.heading("Rotate");
         let old_angle = self.params.angle;
         let old_q = self.params.quarter;
-        theme::slider(
-            ui,
-            egui::Slider::new(&mut self.params.angle, -45.0..=45.0)
+        theme::slider(ui, &mut self.params.angle, 0.0, |v| {
+            egui::Slider::new(v, -45.0..=45.0)
                 .step_by(0.1)
                 .fixed_decimals(1)
-                .suffix("°"),
-        );
+                .suffix("°")
+        });
         ui.horizontal(|ui| {
             if ui.button("−0.1°").clicked() {
                 self.params.angle = (self.params.angle - 0.1).max(-45.0);
@@ -460,20 +471,18 @@ impl EditState {
         ui.add_space(12.0);
         ui.heading("Light");
         ui.label("Exposure (EV)");
-        theme::slider(
-            ui,
-            egui::Slider::new(&mut self.params.exposure, -3.0..=3.0)
+        theme::slider(ui, &mut self.params.exposure, 0.0, |v| {
+            egui::Slider::new(v, -3.0..=3.0)
                 .step_by(0.05)
-                .fixed_decimals(2),
-        );
+                .fixed_decimals(2)
+        });
         ui.label("Gamma (midtones)");
-        theme::slider(
-            ui,
-            egui::Slider::new(&mut self.params.gamma, 0.4..=2.5)
+        theme::slider(ui, &mut self.params.gamma, 1.0, |v| {
+            egui::Slider::new(v, 0.4..=2.5)
                 .step_by(0.01)
                 .logarithmic(true)
-                .fixed_decimals(2),
-        );
+                .fixed_decimals(2)
+        });
         if ui.button("Reset light").clicked() {
             self.params.exposure = 0.0;
             self.params.gamma = 1.0;

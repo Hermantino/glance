@@ -1624,6 +1624,7 @@ impl App {
                     ("Ctrl+Shift+Z or Ctrl+Y", "Redo"),
                     ("B (hold)", "Show the original"),
                     ("Shift (dragging a knob)", "Fine rotation"),
+                    ("Double-click a slider", "Back to its default"),
                     ("Enter / Esc", "Done / cancel"),
                 ],
             ),
@@ -1745,8 +1746,12 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label("JPEG quality");
                     ui.spacing_mut().slider_width = 300.0;
-                    let quality =
-                        theme::slider(ui, egui::Slider::new(&mut config.jpeg_quality, 70..=100));
+                    let quality = theme::slider(
+                        ui,
+                        &mut config.jpeg_quality,
+                        Config::default().jpeg_quality,
+                        |v| egui::Slider::new(v, 70..=100),
+                    );
                     // Saved once the slider is let go, not on every step of the drag.
                     changed |= quality.drag_stopped() || (quality.changed() && !quality.dragged());
                 });
