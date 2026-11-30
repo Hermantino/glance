@@ -1,7 +1,7 @@
 # Maintainer: Hermantino <42477109+Hermantino@users.noreply.github.com>
 pkgname=glance-viewer
 _pkgname=glance
-pkgver=0.1.5
+pkgver=0.1.6
 pkgrel=1
 pkgdesc='Fast photo viewer: browse a folder, make quick fixes, print (CUPS)'
 arch=('x86_64' 'aarch64')
@@ -23,7 +23,7 @@ optdepends=(
 )
 conflicts=("$_pkgname" 'glance-git')
 source=("$_pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('29e29c2079914a3f9dadfd77cff4da13045479da0a069414d34ea5b3f239fbbe')
+sha256sums=('0f2b28180f210383763ee539394e3540d83a99d7de8fb8263cb66ef0ab846b2c')
 
 prepare() {
   cd "$_pkgname-$pkgver"
