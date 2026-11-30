@@ -1,0 +1,55 @@
+name: Printer report
+description: Tell us how glance printed on your printer, good or bad
+title: "Printer report: <printer model>"
+labels: [printer report]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        glance is tested on one printer so far. Every report, even "it just worked", helps other people and goes into the README's "Tested printers" table.
+  - type: input
+    id: model
+    attributes:
+      label: Printer model
+      placeholder: "e.g. Canon PIXMA G650"
+    validations:
+      required: true
+  - type: input
+    id: driver
+    attributes:
+      label: Connection and driver
+      description: "USB or network, and the driver if you know it. `lpstat -l -p <printer>` shows it."
+      placeholder: "e.g. network, driverless (IPP Everywhere) / USB, Gutenprint 5.3"
+  - type: input
+    id: resolution
+    attributes:
+      label: Resolution shown in glance's print dialog
+      placeholder: "e.g. Auto · 360 dpi (matches the printer driver)"
+  - type: input
+    id: paper
+    attributes:
+      label: Paper sizes and types you printed on
+      placeholder: "e.g. 10×15 cm glossy, A4 matte"
+  - type: textarea
+    id: worked
+    attributes:
+      label: What worked
+      description: Borderless? Colour and black & white? Were ink levels shown? Were paper names readable?
+    validations:
+      required: true
+  - type: textarea
+    id: off
+    attributes:
+      label: What didn't work, or looked off
+      description: Colours, prints darker than the screen, sharpness, wrong size or margins, raw driver names like `w288h432`…
+  - type: input
+    id: version
+    attributes:
+      label: glance version and distribution
+      placeholder: "e.g. 0.1.6, Fedora 43"
+  - type: textarea
+    id: options
+    attributes:
+      label: "Output of `lpoptions -p <printer> -l` (optional)"
+      description: This lets someone add readable names for your printer's paper sizes and types.
+      render: text
