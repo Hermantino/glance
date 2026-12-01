@@ -5,7 +5,9 @@
 [![CI](https://github.com/Hermantino/glance/actions/workflows/ci.yml/badge.svg)](https://github.com/Hermantino/glance/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-A fast photo viewer for Linux, written in Rust: browse a folder, make quick fixes, print.
+**Glance** at your photos, make a quick fix, print them.
+
+A fast, lightweight photo viewer for Linux with built-in photo-paper printing, written in Rust.
 
 <p align="center"><img src="assets/screenshots/demo.gif?v=0.1.5" width="800" alt="glance demo: browsing photos with the arrow keys, the details panel, adding to the print queue, cropping to 10×15, rotating, brightening, comparing with the original, and the print dialog switching to black & white"></p>
 
