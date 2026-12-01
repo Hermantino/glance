@@ -144,7 +144,8 @@ impl App {
         }
         // (time in seconds, event)
         const EVENTS: &[f32] = &[
-            2.0, 3.2, 4.4, 5.6, 7.4, 8.0, 9.0, 10.0, 14.6, 15.8, 16.6, 18.2, 20.0, 23.0, 23.8,
+            2.0, 3.2, 4.4, 5.6, 7.4, 8.0, 9.0, 10.0, 14.6, 15.8, 16.6, 17.6, 18.3, 19.1, 19.8,
+            20.8, 24.0, 25.6, 27.4, 28.2,
         ];
         ctx.request_repaint();
         let t = self.demo.0.elapsed().as_secs_f32();
@@ -199,19 +200,24 @@ impl App {
             10 => {
                 self.commit_edit();
             }
-            11 => {
-                if let Some(p) = self.current().cloned() {
-                    self.open_print(vec![p]);
+            // Pick two more photos for the print queue.
+            11 | 13 => self.go((self.idx + 1) % n),
+            12 | 14 => self.toggle_queue(),
+            // Print the queue: stay on paper, resolution and ink levels.
+            15 => self.open_print(self.queue.clone()),
+            16 => {
+                if let Some(pu) = self.printing.as_mut() {
+                    pu.page = 1;
                 }
             }
-            12 => {
+            17 => {
                 // Switch to black & white: the preview turns grey.
                 if let Some(pu) = self.printing.as_mut() {
                     pu.mono = Some(true);
                     pu.sync_colour();
                 }
             }
-            13 => self.printing = None,
+            18 => self.printing = None,
             _ => {
                 // The tour's edit is for show: quit without asking about it.
                 self.quit_confirmed = true;

@@ -9,7 +9,7 @@
 
 A fast, lightweight photo viewer for Linux with built-in photo-paper printing, written in Rust.
 
-<p align="center"><img src="assets/screenshots/demo.gif?v=0.1.5" width="800" alt="glance demo: browsing photos with the arrow keys, the details panel, adding to the print queue, cropping to 10×15, rotating, brightening, comparing with the original, and the print dialog switching to black & white"></p>
+<p align="center"><img src="assets/screenshots/demo.gif?v=0.1.6" width="800" alt="glance demo: browsing photos with the arrow keys and the details panel, cropping to 10×15, levelling, brightening and comparing with the original, adding three photos to the print queue, and the print dialog with paper size, ink levels and the printer's 360 dpi resolution, switching to black &amp; white"></p>
 
 ## Why
 
