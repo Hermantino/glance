@@ -2,9 +2,10 @@
 use crate::config::Config;
 use crate::dialog::{Dialog, Kind};
 use crate::print::{self, Orient, PpdOption, Scale, Sheet};
+use crate::sharpen;
 use crate::tex::Tex;
 use crate::theme;
-use crate::{App, ICON_DROP, ICON_NEXT, ICON_PREV, ICON_PRINT, Msg};
+use crate::{App, ICON_DROP, ICON_NEXT, ICON_PREV, ICON_PRINT, Msg, files};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use std::path::PathBuf;
 
@@ -40,6 +41,12 @@ pub(crate) struct PrintUi {
     pub(crate) res: print::DriverRes,
     /// Resolution chosen by hand; None renders at the driver's own.
     pub(crate) dpi: Option<u32>,
+    /// Sharpening for print, remembered per printer.
+    pub(crate) sharpen: sharpen::Level,
+    /// GLANCE_SHARPEN_TEST is set: print a sharpening test sheet instead.
+    pub(crate) test_sheet: Option<sharpen::TestCrop>,
+    /// The demo presses "Crop…" as soon as it shows.
+    pub(crate) press_crop: bool,
 }
 
 impl App {
@@ -71,6 +78,9 @@ impl App {
             error: None,
             res: print::DriverRes::default(),
             dpi: None,
+            sharpen: sharpen::Level::default(),
+            test_sheet: sharpen::TestCrop::from_env(),
+            press_crop: false,
         };
         self.printing = Some(ui);
         self.print_fill_dests();
@@ -162,6 +172,7 @@ impl App {
             })
             .collect();
         let mut dest_changed = false;
+        let mut crop_req = None;
         let title = if items.len() == 1 {
             "Print".to_string()
         } else {
@@ -189,6 +200,37 @@ impl App {
                 ui.vertical(|ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(400.0), Sense::hover());
                     let n_pages = draw_print_preview(ui, rect, &pu, &items);
+                    // Fill trims a photo whose shape differs from the paper's:
+                    // say so, and offer to choose what's kept.
+                    let ii = pu.page.min(items.len().saturating_sub(1));
+                    if let (Some(sheet), Some((path, Some((w, h)), _))) = (pu.sheet(), items.get(ii))
+                        && sheet.scale == Scale::Fill
+                    {
+                        let cell = print::area(&sheet);
+                        if let Some((cut, top_bottom)) = print::fill_trim(*w, *h, cell, sheet.orient)
+                        {
+                            ui.horizontal(|ui| {
+                                ui.add_space(8.0);
+                                ui.weak(format!(
+                                    "Trims {:.0}% off the {} to fill the paper",
+                                    (cut * 100.0).max(1.0),
+                                    if top_bottom { "top and bottom" } else { "sides" }
+                                ));
+                                let b = ui
+                                    .add_enabled(!pu.busy, egui::Button::new("Crop…").small())
+                                    .on_hover_text("Choose what's kept: opens Edit with the print's shape, then comes back here");
+                                if b.clicked() || std::mem::take(&mut pu.press_crop) {
+                                    let turned = print::place_in(*w, *h, cell, Scale::Fill, sheet.orient).rotate;
+                                    let (aw, ah) = if turned { (cell[3], cell[2]) } else { (cell[2], cell[3]) };
+                                    crop_req = Some((
+                                        path.clone(),
+                                        format!("This print · {:.1}×{:.1} cm", aw / 10.0, ah / 10.0),
+                                        aw / ah,
+                                    ));
+                                }
+                            });
+                        }
+                    }
                     if n_pages > 1 {
                         ui.horizontal(|ui| {
                             ui.add_space(110.0);
@@ -331,6 +373,19 @@ impl App {
                                 }
                                 ui.end_row();
                             }
+                            ui.label("Sharpening");
+                            let old = pu.sharpen;
+                            sharpen_row(ui, &mut pu);
+                            if pu.sharpen != old
+                                && let Some(d) = pu.dests.get(pu.dest)
+                            {
+                                match pu.sharpen {
+                                    sharpen::Level::Standard => self.config.print_sharpen.remove(d),
+                                    l => self.config.print_sharpen.insert(d.clone(), l),
+                                };
+                                self.config.save();
+                            }
+                            ui.end_row();
                         });
 
                     let colour = print::colour_option(&pu.opts).map(|c| c.0);
@@ -391,6 +446,9 @@ impl App {
                 copies: pu.copies,
                 mono: pu.is_mono(),
                 dpi: pu.sheet_dpi(),
+                sharpen: pu.sharpen,
+                tuning: self.config.sharpen.tuning(),
+                test_sheet: pu.test_sheet,
             };
             let (tx, ctx2) = (self.tx.clone(), ctx.clone());
             std::thread::spawn(move || {
@@ -404,10 +462,47 @@ impl App {
             });
         }
         if !close {
+            if crop_req.is_some() {
+                self.crop_for_print = crop_req;
+                self.print_paused = Some(pu);
+                return;
+            }
             self.printing = Some(pu);
             if dest_changed {
                 self.print_select_dest();
             }
+        }
+    }
+
+    /// After "Crop…" in the print dialog: go to that photo, and once it's
+    /// loaded open it in Edit with the print's shape chosen. Done or Cancel
+    /// there brings the print dialog back.
+    pub(crate) fn poll_crop_for_print(&mut self) {
+        let Some((path, name, aspect)) = self.crop_for_print.clone() else {
+            return;
+        };
+        if self.current() != Some(&path) {
+            match self.files.iter().position(|p| *p == path) {
+                Some(i) => self.go(i),
+                None => {
+                    self.crop_for_print = None;
+                    self.printing = self.print_paused.take();
+                    self.set_error(format!(
+                        "{} isn't in the folder being viewed: crop it from there",
+                        files::file_name(&path)
+                    ));
+                    return;
+                }
+            }
+        }
+        if self.current_entry().is_none() && !self.current_failed() {
+            return; // Still loading.
+        }
+        self.crop_for_print = None;
+        self.start_edit();
+        match self.editing.as_mut() {
+            Some(st) => st.crop_for_print(name, aspect),
+            None => self.printing = self.print_paused.take(),
         }
     }
 }
@@ -445,6 +540,31 @@ fn resolution_combo(ui: &mut egui::Ui, pu: &mut PrintUi) {
                      which can put small steps in fine lines."
                 ));
             }
+        }
+    });
+}
+
+/// Off / Low / Standard / High, and what it's sized for.
+fn sharpen_row(ui: &mut egui::Ui, pu: &mut PrintUi) {
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            for l in sharpen::Level::ALL {
+                ui.selectable_value(&mut pu.sharpen, l, l.name());
+            }
+        });
+        if pu.sharpen != sharpen::Level::Off {
+            let paper = sharpen::paper_of(&pu.chosen());
+            ui.weak(format!(
+                "for {} paper at {} dpi · the print only",
+                paper.name(),
+                pu.sheet_dpi()
+            ));
+        }
+        if pu.test_sheet.is_some() {
+            ui.label(
+                egui::RichText::new("Test sheet: every level side by side (GLANCE_SHARPEN_TEST)")
+                    .color(theme::accent()),
+            );
         }
     });
 }
@@ -658,6 +778,7 @@ impl PrintUi {
     ) {
         self.res = res;
         self.dpi = config.print_dpi.get(dest).copied();
+        self.sharpen = config.print_sharpen.get(dest).copied().unwrap_or_default();
         self.opts = opts;
         self.sel = self.opts.iter().map(|o| o.default).collect();
         // Use what was chosen last time with this printer/preset.

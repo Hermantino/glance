@@ -13,6 +13,7 @@ mod logo;
 mod print;
 mod print_ui;
 mod raw;
+mod sharpen;
 mod tex;
 mod theme;
 
@@ -161,6 +162,11 @@ struct App {
     pan: Vec2,
     editing: Option<EditState>,
     printing: Option<PrintUi>,
+    /// "Crop…" in the print dialog: the photo to open in Edit, and the name
+    /// and shape (w/h) of the print it's cropped for.
+    crop_for_print: Option<(PathBuf, String, f32)>,
+    /// The print dialog, set aside while one of its photos is cropped.
+    print_paused: Option<PrintUi>,
     prefs_open: bool,
     raw_prompt: Option<PathBuf>,
     raw_remember: bool,
@@ -245,6 +251,8 @@ impl App {
             pan: Vec2::ZERO,
             editing: None,
             printing: None,
+            crop_for_print: None,
+            print_paused: None,
             prefs_open: false,
             raw_prompt: None,
             raw_remember: false,
@@ -339,6 +347,12 @@ impl App {
 
     fn current(&self) -> Option<&PathBuf> {
         self.files.get(self.idx)
+    }
+
+    /// The current photo failed to load.
+    fn current_failed(&self) -> bool {
+        self.current()
+            .is_some_and(|p| matches!(self.cache.get(p), Some(Slot::Failed(_))))
     }
 
     fn current_entry(&self) -> Option<Arc<Entry>> {
@@ -675,7 +689,8 @@ impl App {
                     self.print_fill_dests();
                 }
                 Msg::PrinterOptions(dest, opts, state, res) => {
-                    if let Some(pu) = self.printing.as_mut()
+                    // Also while the dialog is set aside for "Crop…".
+                    if let Some(pu) = self.printing.as_mut().or(self.print_paused.as_mut())
                         && pu.dests.get(pu.dest) == Some(&dest)
                     {
                         let (o, s, r) = (opts.clone(), state.clone(), res.clone());
@@ -684,7 +699,7 @@ impl App {
                     self.printer_options.insert(dest, (opts, state, res));
                 }
                 Msg::Ink(dest, levels) => {
-                    if let Some(p) = &mut self.printing
+                    if let Some(p) = self.printing.as_mut().or(self.print_paused.as_mut())
                         && p.dests.get(p.dest) == Some(&dest)
                     {
                         p.ink = Some(levels);
@@ -2006,6 +2021,7 @@ impl eframe::App for App {
             self.open_path(p);
         }
 
+        self.poll_crop_for_print();
         if self.editing.is_some() {
             egui::Panel::top("edit-top").show(ui, |ui| {
                 ui.horizontal(|ui| {

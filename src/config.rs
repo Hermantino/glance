@@ -27,6 +27,11 @@ pub struct Config {
     pub print_options: BTreeMap<String, BTreeMap<String, String>>,
     /// Print resolution chosen by hand for a printer or preset (absent: the driver's own).
     pub print_dpi: BTreeMap<String, u32>,
+    /// Sharpening for print chosen for a printer or preset (absent: Standard).
+    pub print_sharpen: BTreeMap<String, crate::sharpen::Level>,
+    /// Hand-set sharpening numbers, from a `[sharpen]` table written by hand.
+    #[serde(skip_serializing_if = "crate::sharpen::Overrides::is_empty")]
+    pub sharpen: crate::sharpen::Overrides,
 }
 
 impl Default for Config {
@@ -39,6 +44,8 @@ impl Default for Config {
             thirds: true,
             print_options: BTreeMap::new(),
             print_dpi: BTreeMap::new(),
+            print_sharpen: BTreeMap::new(),
+            sharpen: Default::default(),
         }
     }
 }

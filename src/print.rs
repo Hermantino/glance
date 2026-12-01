@@ -4,6 +4,7 @@
 //! with `print-scaling=none`, so CUPS never rescales (and never stretches) the photo.
 use crate::edit::{self, EditParams};
 use crate::files;
+use crate::sharpen::{self, Sharpening};
 use image::{DynamicImage, RgbImage, RgbaImage, imageops};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -667,6 +668,26 @@ pub fn place_in(
     }
 }
 
+/// What "Fill" trims off a `photo_w`×`photo_h` photo to fill `cell`: the
+/// share of the photo cut away (0.06 = 6%), and whether it comes off the top
+/// and bottom (else the sides), as the photo reads. None below 1%.
+pub fn fill_trim(
+    photo_w: f32,
+    photo_h: f32,
+    cell: [f32; 4],
+    orient: Orient,
+) -> Option<(f32, bool)> {
+    let pl = place_in(photo_w, photo_h, cell, Scale::Fill, orient);
+    let (sw, sh) = (pl.src[2], pl.src[3]);
+    let (cut, across) = if sw < 1.0 {
+        (1.0 - sw, true)
+    } else {
+        (1.0 - sh, false)
+    };
+    // Across the turned photo is down the photo as it reads.
+    (cut > 0.01).then_some((cut, across == pl.rotate))
+}
+
 pub struct Job {
     pub items: Vec<(PathBuf, EditParams)>,
     pub sheet: Sheet,
@@ -677,6 +698,11 @@ pub struct Job {
     pub mono: bool,
     /// Resolution the sheets are rendered at.
     pub dpi: u32,
+    /// Output sharpening; the paper surface is taken from `options`.
+    pub sharpen: sharpen::Level,
+    pub tuning: sharpen::Tuning,
+    /// Print a sharpening test sheet instead of the photos (see sharpen::draw_test_sheet).
+    pub test_sheet: Option<sharpen::TestCrop>,
 }
 
 /// Render every sheet at full quality and send them to CUPS as one job.
@@ -742,6 +768,11 @@ pub fn render_pdf(job: &Job, progress: &impl Fn(String)) -> Result<(Vec<u8>, usi
     let px = |mm: f32| (mm / 25.4 * dpi).round().max(1.0) as u32;
     let (pw, ph) = (px(job.sheet.paper.0), px(job.sheet.paper.1));
     let n = job.items.len();
+    let sharp = Sharpening {
+        level: job.sharpen,
+        paper: sharpen::paper_of(&job.options),
+        tuning: job.tuning,
+    };
     let mut sheets = Vec::with_capacity(n);
     for (i, (path, params)) in job.items.iter().enumerate() {
         progress(format!(
@@ -756,14 +787,13 @@ pub fn render_pdf(job: &Job, progress: &impl Fn(String)) -> Result<(Vec<u8>, usi
             greyscale(&mut photo);
         }
         let mut canvas = RgbImage::from_pixel(pw, ph, image::Rgb([255, 255, 255]));
-        draw_into(
-            &mut canvas,
-            &photo,
-            cell,
-            job.sheet.scale,
-            job.sheet.orient,
-            dpi,
-        );
+        let (scale, orient) = (job.sheet.scale, job.sheet.orient);
+        match job.test_sheet {
+            Some(at) => {
+                sharpen::draw_test_sheet(&mut canvas, &photo, cell, scale, orient, dpi, &sharp, at)
+            }
+            None => draw_into(&mut canvas, &photo, cell, scale, orient, dpi, Some(&sharp)),
+        }
         let mut jpeg = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
             .encode_image(&canvas)
@@ -777,7 +807,8 @@ pub fn render_pdf(job: &Job, progress: &impl Fn(String)) -> Result<(Vec<u8>, usi
     ))
 }
 
-/// Draw `photo` into `cell` (mm) on a sheet rendered at `dpi`.
+/// Draw `photo` into `cell` (mm) on a sheet rendered at `dpi`, sharpened for
+/// print if asked.
 pub fn draw_into(
     canvas: &mut RgbImage,
     photo: &RgbaImage,
@@ -785,7 +816,25 @@ pub fn draw_into(
     scale: Scale,
     orient: Orient,
     dpi: f32,
+    sharp: Option<&Sharpening>,
 ) {
+    let ((x0, y0), mut img, size) = fit(photo, cell, scale, orient, dpi);
+    // After scaling to the sheet: the mask is sized in printer pixels.
+    if let Some(spec) = sharp.and_then(|s| s.spec(dpi, size)) {
+        sharpen::apply(&mut img, &spec);
+    }
+    imageops::overlay(canvas, &img, x0 as i64, y0 as i64);
+}
+
+/// `photo` turned, cropped and scaled to sit in `cell` (mm) on a sheet at
+/// `dpi`: its top-left pixel on the sheet, its pixels, and its size in mm.
+pub fn fit(
+    photo: &RgbaImage,
+    cell: [f32; 4],
+    scale: Scale,
+    orient: Orient,
+    dpi: f32,
+) -> ((u32, u32), RgbImage, (f32, f32)) {
     let pl = place_in(
         photo.width() as f32,
         photo.height() as f32,
@@ -818,7 +867,7 @@ pub fn draw_into(
     let (x0, y0) = (pos(x), pos(y));
     let (x1, y1) = (pos(x + w).max(x0 + 1), pos(y + h).max(y0 + 1));
     let resized = imageops::resize(&rgb, x1 - x0, y1 - y0, imageops::FilterType::CatmullRom);
-    imageops::overlay(canvas, &resized, x0 as i64, y0 as i64);
+    ((x0, y0), resized, (w, h))
 }
 
 /// Ink levels reported by the printer: (name, percent, colour as RGB).
@@ -1040,6 +1089,27 @@ mod tests {
     }
 
     #[test]
+    fn fill_trim_says_how_much_and_where() {
+        // A 2:3 portrait photo on 5×7 paper with 3 mm borders (a 121×172 mm
+        // area): about 5% off the top and bottom.
+        let cell = area(&Sheet {
+            paper: (127.0, 178.0),
+            margin: 3.0,
+            scale: Scale::Fill,
+            orient: Orient::Auto,
+        });
+        let (cut, top_bottom) = fill_trim(4000.0, 6000.0, cell, Orient::Auto).unwrap();
+        assert!((cut - 0.052).abs() < 0.002, "{cut}");
+        assert!(top_bottom);
+        // The same photo in landscape is turned onto the sheet, and loses its
+        // left and right as it reads.
+        let (_, top_bottom) = fill_trim(6000.0, 4000.0, cell, Orient::Auto).unwrap();
+        assert!(!top_bottom);
+        // Cropped to the cell's own shape: nothing to say.
+        assert!(fill_trim(cell[2], cell[3], cell, Orient::Auto).is_none());
+    }
+
+    #[test]
     fn landscape_photo_turned_into_cell() {
         // A landscape photo in a portrait whole-sheet slot gets turned, and the page stays portrait.
         let s = sheet((101.6, 152.4), Scale::Fill);
@@ -1049,7 +1119,15 @@ mod tests {
         let px = |mm: f32| (mm / 25.4 * DPI).round() as u32;
         let mut page =
             image::RgbImage::from_pixel(px(101.6), px(152.4), image::Rgb([255, 255, 255]));
-        draw_into(&mut page, &photo, cell, Scale::Fill, Orient::Auto, DPI);
+        draw_into(
+            &mut page,
+            &photo,
+            cell,
+            Scale::Fill,
+            Orient::Auto,
+            DPI,
+            None,
+        );
         let mid = page.get_pixel(page.width() / 2, page.height() / 2).0;
         assert_eq!(mid, [10, 20, 30], "photo covers the middle of the sheet");
     }
@@ -1168,7 +1246,15 @@ mod tests {
         let mut canvas = RgbImage::from_pixel(pw, ph, image::Rgb([255, 255, 255]));
         let photo = RgbaImage::from_pixel(400, 300, image::Rgba([0, 0, 0, 255]));
         let cell = [0.0, 0.0, 101.6, 152.4];
-        draw_into(&mut canvas, &photo, cell, Scale::Fill, Orient::Auto, DPI);
+        draw_into(
+            &mut canvas,
+            &photo,
+            cell,
+            Scale::Fill,
+            Orient::Auto,
+            DPI,
+            None,
+        );
         for (x, y) in [(0, 0), (pw - 1, 0), (0, ph - 1), (pw - 1, ph - 1)] {
             assert_eq!(canvas.get_pixel(x, y).0, [0, 0, 0], "corner ({x}, {y})");
         }
@@ -1214,6 +1300,9 @@ mod tests {
             copies: 1,
             mono: false,
             dpi: 300,
+            sharpen: sharpen::Level::Standard,
+            tuning: sharpen::Tuning::default(),
+            test_sheet: None,
         };
         let (pdf, n) = render_pdf(&job, &|_| {}).unwrap();
         assert_eq!(n, 3);
@@ -1275,7 +1364,10 @@ mod live {
 #[cfg(test)]
 mod pipeline {
     /// Writes the PDF glance would send for $GLANCE_PHOTO at $GLANCE_DPI on
-    /// 10×15 borderless paper to $GLANCE_OUT (run with --ignored).
+    /// 10×15 borderless paper to $GLANCE_OUT (run with --ignored). Also
+    /// $GLANCE_SHARPEN (off/low/standard/high), $GLANCE_MEDIA (a paper type
+    /// such as PMMATT_HIGH), $GLANCE_SHARPEN_TEST (a test sheet), $GLANCE_PAPER
+    /// (mm, e.g. 127x178), $GLANCE_MARGIN (mm) and $GLANCE_SCALE (fill/fit).
     #[test]
     #[ignore]
     fn write_sheet_pdf() {
@@ -1292,15 +1384,28 @@ mod pipeline {
             items: vec![(photo.into(), Default::default())],
             sheet: super::Sheet {
                 paper: (w.parse().unwrap(), h.parse().unwrap()),
-                margin: 0.0,
-                scale: super::Scale::Fill,
+                margin: std::env::var("GLANCE_MARGIN").map_or(0.0, |m| m.parse().unwrap()),
+                scale: match std::env::var("GLANCE_SCALE").as_deref() {
+                    Ok("fit") => super::Scale::Fit,
+                    _ => super::Scale::Fill,
+                },
                 orient: super::Orient::Auto,
             },
             dest: String::new(),
-            options: vec![],
+            options: std::env::var("GLANCE_MEDIA")
+                .map(|m| vec![("MediaType".to_string(), m)])
+                .unwrap_or_default(),
             copies: 1,
             mono: false,
             dpi: dpi.parse().unwrap(),
+            sharpen: match std::env::var("GLANCE_SHARPEN").as_deref() {
+                Ok("off") => crate::sharpen::Level::Off,
+                Ok("low") => crate::sharpen::Level::Low,
+                Ok("high") => crate::sharpen::Level::High,
+                _ => crate::sharpen::Level::Standard,
+            },
+            tuning: crate::config::Config::load().sharpen.tuning(),
+            test_sheet: crate::sharpen::TestCrop::from_env(),
         };
         let (pdf, _) = super::render_pdf(&job, &|_| {}).unwrap();
         std::fs::write(out, pdf).unwrap();

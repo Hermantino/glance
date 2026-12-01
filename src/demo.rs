@@ -63,8 +63,8 @@ impl App {
             return;
         }
         // GLANCE_DEMO=show:<screen>: open one screen and stay there, for
-        // screenshots and checking dialogs (info, edit, print, prefs, queue, quit, raw, nochooser,
-        // shortcuts, error).
+        // screenshots and checking dialogs (info, edit, print, printcrop, prefs, queue, quit,
+        // raw, nochooser, shortcuts, error).
         if let Some(what) = mode.strip_prefix("show:") {
             let t = self.demo.0.elapsed().as_secs_f32();
             if self.demo.1 == 0 && t > 0.8 && self.current_entry().is_some() {
@@ -90,6 +90,15 @@ impl App {
                     "print" => {
                         if let Some(p) = self.current().cloned() {
                             self.open_print(vec![p]);
+                        }
+                    }
+                    // The print dialog's "Crop…", pressed once the trim note shows.
+                    "printcrop" => {
+                        if let Some(p) = self.current().cloned() {
+                            self.open_print(vec![p]);
+                            if let Some(pu) = self.printing.as_mut() {
+                                pu.press_crop = true;
+                            }
                         }
                     }
                     "raw" => {

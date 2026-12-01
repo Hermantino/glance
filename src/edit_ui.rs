@@ -86,6 +86,9 @@ pub(crate) struct EditState {
     pub(crate) history: edit::History<Snap>,
     /// This photo can only be saved as a JPEG copy (RAW, HEIF, 16-bit).
     pub(crate) copy_only: bool,
+    /// The shape of the print it was opened for ("Crop…" in the print
+    /// dialog): a name and w/h, offered after the usual ratios.
+    pub(crate) print_ratio: Option<(String, f32)>,
 }
 
 /// What Save will do with the photo being edited.
@@ -157,6 +160,7 @@ impl App {
             hold_before: false,
             history: edit::History::new(Snap::default()),
             copy_only,
+            print_ratio: None,
         });
         if let Some(st) = self.editing.as_mut() {
             // Undo history starts from the state the photo opened with.
@@ -241,6 +245,12 @@ impl App {
             }
             st.refresh_tone(&ctx);
         }
+        // Opened from the print dialog's "Crop…": back to it when done.
+        let resume = if action.is_some() {
+            self.print_paused.take()
+        } else {
+            None
+        };
         match action {
             Some(Action::Cancel) => self.editing = None,
             Some(Action::Done) => {
@@ -252,11 +262,16 @@ impl App {
                 }
             }
             Some(Action::Print) => {
-                if let Some((p, _)) = self.commit_edit() {
+                if let Some((p, _)) = self.commit_edit()
+                    && resume.is_none()
+                {
                     self.open_print(vec![p]);
                 }
             }
             None => {}
+        }
+        if let Some(pu) = resume {
+            self.printing = Some(pu);
         }
     }
 }
@@ -306,8 +321,28 @@ impl EditState {
         }
     }
 
+    /// The ratio at `i`: the usual ones, then the print's shape if any.
+    fn ratio_entry(&self, i: usize) -> (&str, f32) {
+        match (RATIOS.get(i), &self.print_ratio) {
+            (Some(&(name, r)), _) => (name, r),
+            (None, Some((name, r))) => (name.as_str(), *r),
+            (None, None) => RATIOS[0],
+        }
+    }
+
+    /// Choose the print's shape (w/h, as the photo reads) and fit the crop to it.
+    pub(crate) fn crop_for_print(&mut self, name: String, aspect: f32) {
+        self.print_ratio = Some((name, aspect.min(1.0 / aspect)));
+        self.ratio = RATIOS.len();
+        self.ratio_portrait = aspect <= 1.0;
+        self.crop_auto = true;
+        self.refit(false);
+        // Opening with the print's shape is the starting point, not a step to undo.
+        self.history = edit::History::new(self.snap());
+    }
+
     fn aspect(&self) -> Option<f32> {
-        let r = RATIOS[self.ratio].1;
+        let r = self.ratio_entry(self.ratio).1;
         let g = self.geo();
         if r == 0.0 {
             None
@@ -407,13 +442,16 @@ impl EditState {
         let old_ratio = (self.ratio, self.ratio_portrait);
         egui::ComboBox::from_id_salt("ratio")
             .width(270.0)
-            .selected_text(RATIOS[self.ratio].0)
+            .selected_text(self.ratio_entry(self.ratio).0.to_string())
             .show_ui(ui, |ui| {
-                for (i, (name, _)) in RATIOS.iter().enumerate() {
-                    ui.selectable_value(&mut self.ratio, i, *name);
+                let n = RATIOS.len() + usize::from(self.print_ratio.is_some());
+                for i in 0..n {
+                    let name = self.ratio_entry(i).0.to_string();
+                    ui.selectable_value(&mut self.ratio, i, name);
                 }
             });
-        if RATIOS[self.ratio].1 > 0.0 && RATIOS[self.ratio].1 != 1.0 {
+        let r = self.ratio_entry(self.ratio).1;
+        if r > 0.0 && r != 1.0 {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.ratio_portrait, true, "Portrait");
                 ui.selectable_value(&mut self.ratio_portrait, false, "Landscape");
