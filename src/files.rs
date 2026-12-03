@@ -94,16 +94,57 @@ pub fn list_dir(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// A RAW file with the same name as `p` in `files` (or `p` itself if it is RAW).
-pub fn raw_sibling(p: &Path, files: &[PathBuf]) -> Option<PathBuf> {
+/// The photos to browse in `dir`: `list_dir`, with each RAW+JPEG (or
+/// RAW+HEIF) pair shown once, as its JPEG. The camera wrote the same shot
+/// twice; the RAW stays one click away through "Develop RAW…".
+pub fn list_photos(dir: &Path) -> Vec<PathBuf> {
+    hide_raw_twins(list_dir(dir))
+}
+
+/// Same name, ignoring the extension and its case: DSCF3630.JPG and DSCF3630.RAF.
+fn same_shot(a: &Path, b: &Path) -> bool {
+    a.parent() == b.parent()
+        && a.file_stem()
+            .zip(b.file_stem())
+            .is_some_and(|(x, y)| x.eq_ignore_ascii_case(y))
+}
+
+/// Drop the RAW files that have a non-RAW twin in `list`.
+pub fn hide_raw_twins(list: Vec<PathBuf>) -> Vec<PathBuf> {
+    let others: std::collections::HashSet<(Option<PathBuf>, String)> = list
+        .iter()
+        .filter(|p| !is_raw(p))
+        .map(|p| (p.parent().map(Path::to_path_buf), stem_key(p)))
+        .collect();
+    list.into_iter()
+        .filter(|p| {
+            !is_raw(p) || !others.contains(&(p.parent().map(Path::to_path_buf), stem_key(p)))
+        })
+        .collect()
+}
+
+fn stem_key(p: &Path) -> String {
+    p.file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+/// The RAW file of the shot `p` shows: `p` itself if it is RAW, else a RAW
+/// with the same name next to it (looked up on disk, since twins aren't listed).
+pub fn raw_sibling(p: &Path) -> Option<PathBuf> {
     if is_raw(p) {
         return Some(p.to_path_buf());
     }
-    let stem = p.file_stem()?;
-    files
-        .iter()
-        .find(|f| is_raw(f) && f.file_stem() == Some(stem) && f.parent() == p.parent())
-        .cloned()
+    let dir = p.parent()?;
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|f| is_raw(f) && same_shot(f, p) && f.is_file())
+}
+
+/// The JPEG (or other non-RAW) twin of a RAW file in `list`, if any.
+pub fn non_raw_twin<'a>(raw: &Path, list: &'a [PathBuf]) -> Option<&'a PathBuf> {
+    list.iter().find(|f| !is_raw(f) && same_shot(f, raw))
 }
 
 pub struct Loaded {
@@ -605,6 +646,28 @@ pub fn backup_original(path: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A RAW with a JPEG or HEIF twin is listed once (as the JPEG); a RAW on
+    /// its own is still listed; the twin is found again from either file.
+    #[test]
+    fn raw_twins_are_listed_once() {
+        let d = temp_dir("twins");
+        for n in ["A.JPG", "A.RAF", "b.hif", "b.raf", "C.ORF", "d.jpg"] {
+            std::fs::write(d.join(n), b"x").unwrap();
+        }
+        let names: Vec<String> = list_photos(&d).iter().map(|p| file_name(p)).collect();
+        assert_eq!(names, ["A.JPG", "b.hif", "C.ORF", "d.jpg"]);
+        assert_eq!(raw_sibling(&d.join("A.JPG")), Some(d.join("A.RAF")));
+        assert_eq!(raw_sibling(&d.join("b.hif")), Some(d.join("b.raf")));
+        assert_eq!(raw_sibling(&d.join("d.jpg")), None);
+        assert_eq!(raw_sibling(&d.join("C.ORF")), Some(d.join("C.ORF")));
+        let list = list_photos(&d);
+        assert_eq!(
+            non_raw_twin(&d.join("A.RAF"), &list),
+            Some(&d.join("A.JPG"))
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("glance-{name}-{}", std::process::id()));

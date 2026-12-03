@@ -29,3 +29,6 @@ serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.2.1"
 wayland-backend = { version = "0.3.17", features = ["client_system"] }
 wayland-client = "0.31.15"
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", features = ["wgpu", "snapshot", "eframe"] }

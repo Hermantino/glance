@@ -12,7 +12,7 @@ use eframe::egui::{
 pub enum Kind {
     /// The action the dialog is for (Print, OK): filled with the accent colour.
     Main,
-    /// Something is lost if it's pressed (Quit and lose the edits): red.
+    /// Something is lost if it's pressed (Quit without saving): red text.
     Danger,
     /// Closes the dialog without doing anything (also Esc).
     Cancel,
@@ -36,8 +36,9 @@ pub struct Dialog {
     no_enter: bool,
 }
 
-/// Red for buttons that lose something.
-const DANGER: Color32 = Color32::from_rgb(190, 64, 52);
+/// Text of a destructive choice (Quit without saving): red, but not filled,
+/// so it never outweighs the safe main button beside it. 4.5:1 on dark dialogs.
+const DANGER: Color32 = Color32::from_rgb(240, 112, 96);
 
 impl Dialog {
     pub fn new(id: &'static str, title: impl Into<String>, width: f32) -> Self {
@@ -172,10 +173,13 @@ impl Dialog {
 pub fn button(label: impl Into<String>, kind: Kind) -> egui::Button<'static> {
     let fill = match kind {
         Kind::Main => Some(theme::accent()),
-        Kind::Danger => Some(DANGER),
+        Kind::Danger => None,
         Kind::Cancel => None,
     };
     let mut text = RichText::new(label.into());
+    if kind == Kind::Danger {
+        text = text.color(DANGER);
+    }
     if let Some(f) = fill {
         text = text.color(text_on(f)).strong();
     }
@@ -215,6 +219,6 @@ mod tests {
         // Amber and light accents get dark text; the red and dark accents white.
         assert_eq!(text_on(theme::AMBER), Color32::from_gray(20));
         assert_eq!(text_on(Color32::from_rgb(0xa2, 0x77, 0xff)), Color32::WHITE);
-        assert_eq!(text_on(DANGER), Color32::WHITE);
+        assert!(crate::theme::contrast(DANGER, Color32::from_gray(44)) >= 4.5);
     }
 }

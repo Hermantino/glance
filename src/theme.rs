@@ -180,6 +180,47 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 
+/// Relative luminance, as WCAG defines it.
+fn luminance(c: Color32) -> f32 {
+    let ch = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+}
+
+/// WCAG contrast ratio between two colours (1 to 21).
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// The colour on the way from `from` to `to` that is nearest `from` and
+/// still reaches `ratio` against each of `surfaces`; `to` if none does.
+/// Lets any theme's text and controls stay readable on its own panels.
+fn readable(from: Color32, to: Color32, surfaces: &[Color32], ratio: f32) -> Color32 {
+    (0..=100)
+        .map(|i| mix(from, to, i as f32 / 100.0))
+        .find(|c| surfaces.iter().all(|s| contrast(*c, *s) >= ratio))
+        .unwrap_or(to)
+}
+
+/// Text and control colours that read well on the panels and dialogs,
+/// whatever the theme: body text at 7:1, secondary ("weak") text at 4.5:1
+/// (WCAG AA), and radio/checkbox fills at 3:1 (WCAG's minimum for controls),
+/// so an unticked option doesn't vanish into the dialog.
+fn ensure_contrast(v: &mut egui::Visuals, fg: Color32) {
+    let bg = v.panel_fill;
+    let surfaces = [v.panel_fill, v.window_fill];
+    v.widgets.noninteractive.fg_stroke.color = readable(bg, fg, &surfaces, 7.0);
+    v.weak_text_color = Some(readable(bg, fg, &surfaces, 4.6));
+    v.widgets.inactive.bg_fill = readable(bg, fg, &surfaces, 3.0);
+}
+
 /// Apply glance's own look (None) or an Omarchy palette.
 pub fn apply(ctx: &egui::Context, palette: Option<Palette>) {
     let mut v = egui::Visuals::dark();
@@ -191,6 +232,7 @@ pub fn apply(ctx: &egui::Context, palette: Option<Palette>) {
             v.selection.stroke = Stroke::new(1.0, Color32::from_gray(235));
             ACCENT.store(pack(AMBER), Ordering::Relaxed);
             IMAGE_BG.store(pack(Color32::from_gray(16)), Ordering::Relaxed);
+            ensure_contrast(&mut v, Color32::from_gray(235));
         }
         Some(p) => {
             let (bg, fg) = (p.background, p.foreground);
@@ -236,6 +278,7 @@ pub fn apply(ctx: &egui::Context, palette: Option<Palette>) {
             }
             ACCENT.store(pack(p.accent), Ordering::Relaxed);
             IMAGE_BG.store(pack(mix(bg, Color32::BLACK, 0.3)), Ordering::Relaxed);
+            ensure_contrast(&mut v, fg);
         }
     }
     ctx.set_visuals(v);
@@ -354,5 +397,36 @@ mod slider_tests {
         let mut v = 3.5;
         double_click_at(&ctx, 0.0, false, &mut v);
         assert_eq!(v, 3.5);
+    }
+
+    /// Text and controls reach their contrast on glance's own look, a dark
+    /// Omarchy theme (the olive one) and a light one.
+    #[test]
+    fn text_and_controls_are_readable_in_every_theme() {
+        let palettes = [
+            None,
+            parse_colors(
+                "background = \"#222222\"\nforeground = \"#c2c2b0\"\naccent = \"#78824b\"",
+            ),
+            parse_colors(
+                "background = \"#faf4ed\"\nforeground = \"#575279\"\naccent = \"#d7827e\"",
+            ),
+        ];
+        for p in palettes {
+            let ctx = egui::Context::default();
+            apply(&ctx, p);
+            let v = ctx.global_style().visuals.clone();
+            for s in [v.panel_fill, v.window_fill] {
+                // 7:1 where the theme's own foreground allows it, AA at least.
+                let text = v.widgets.noninteractive.fg_stroke.color;
+                let fg = p.map_or(Color32::from_gray(235), |p| p.foreground);
+                let want = contrast(fg, s).clamp(4.5, 7.0) - 0.05;
+                assert!(contrast(text, s) >= want, "{p:?}: text {text:?} on {s:?}");
+                let weak = v.weak_text_color();
+                assert!(contrast(weak, s) >= 4.5, "{p:?}: weak {weak:?} on {s:?}");
+                let fill = v.widgets.inactive.bg_fill;
+                assert!(contrast(fill, s) >= 3.0, "{p:?}: control {fill:?} on {s:?}");
+            }
+        }
     }
 }

@@ -8,6 +8,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Sharpening for print: prints get a light sharpening that makes up for ink spreading into the paper, so they look as crisp as the photo on screen. Choose Off, Low, Standard or High in the print dialog (Standard by default, remembered per printer). The amount follows the print resolution, the paper type (matte papers get more) and the print size. Only the print is sharpened, never the photo on screen or saved files. The levels were tuned on glossy photo paper; matte settings are an estimate, so reports from matte printers are welcome. The numbers can be overridden in a `[sharpen]` table in config.toml.
 - When "Fill" has to trim a photo to fit the paper (a 2:3 photo on 13×18 cm, say), the print dialog says how much and where, with a Crop… button. It opens Edit with the exact shape of the print, and Done brings you back to the print dialog.
+- "Add to print queue" in the photo's top-left corner when the pointer is over it: the queue can be filled with the mouse, not only with Space. Click "In print queue" to take it out again.
+- After Done in Edit, the toolbar says "edited, not saved" with a Save button, and Ctrl+S saves while browsing.
+- Thumbnails of every sheet under the print preview when printing several photos: click one to see its sheet, or × to leave it out of this print (it stays in the queue).
+
+### Changed
+- P and the toolbar's Print button print the print queue when it has photos (the button shows how many), so marking photos with Space and pressing P prints them all. A "Photos" switch at the top of the print dialog goes back to only the photo on screen. Shift+P now prints only the photo on screen.
+- Easier to read: the text font is now Noto Sans at 14 px (it was Ubuntu Light at 13). Secondary text, such as the status bar, the details labels and the notes in the print dialog, now has at least 4.5:1 contrast (WCAG AA) in every theme, including Omarchy themes. Unticked radio buttons and checkboxes no longer fade into the dialog.
+- A RAW file shot together with a JPEG or HEIF (RAW+JPEG on the camera) is listed once, as the JPEG, so a card's photos aren't shown, or queued and printed, twice. "Develop RAW…" moved next to the file name. A RAW on its own is still listed, and opening a RAW from the file manager shows its JPEG.
+- Quitting with unsaved edits offers "Save and quit" ("Save copies and quit" when saving copies), next to "Quit without saving".
+- Edit's crop starts in "Original" instead of "Free", so a quick crop keeps the photo's shape (a 3:2 photo still fills 10×15 cm paper). A photo whose earlier crop has another shape opens in Free, so that crop keeps its shape. Reset crop and Reset all go back to Original.
+- The status bar shows an edited photo's size after the crop.
+- Printed photos leave the print queue once CUPS reports the job finished, so the next P doesn't offer them again. While they print they're marked "printing…" in the queue and P leaves them out (P on another photo prints that photo). A cancelled job's photos stay in the queue.
+- In narrow windows, the folder in the status bar is shortened from the start instead of running into the Shortcuts button.
 
 ## [0.1.6] - 2026-11-30
 

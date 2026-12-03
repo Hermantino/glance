@@ -26,6 +26,10 @@ const RATIOS: &[(&str, f32)] = &[
     ("9:16", 9.0 / 16.0),
 ];
 
+/// "Original" in RATIOS: what Edit starts with, so a quick crop keeps the
+/// photo's shape, which is the print's (a 3:2 photo stays 10×15 cm).
+pub(crate) const ORIGINAL: usize = 1;
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Handle {
     Move,
@@ -123,6 +127,16 @@ impl SaveAs {
     }
 }
 
+/// The Save button's label and tooltip for a photo, as Edit and the toolbar show it.
+pub(crate) fn save_label(copy_only: bool, mode: SaveMode) -> (&'static str, &'static str) {
+    if copy_only {
+        SaveAs::JpegCopy
+    } else {
+        SaveAs::Mode(mode)
+    }
+    .describe()
+}
+
 impl App {
     pub(crate) fn start_edit(&mut self) {
         let (Some(path), Some(e)) = (self.current().cloned(), self.current_entry()) else {
@@ -163,6 +177,12 @@ impl App {
             print_ratio: None,
         });
         if let Some(st) = self.editing.as_mut() {
+            // Keep the photo's own shape, unless an earlier crop has another
+            // one: then Free, so that crop isn't pushed into a new shape.
+            st.ratio = ORIGINAL;
+            if !st.crop_has_aspect() {
+                st.ratio = 0;
+            }
             // Undo history starts from the state the photo opened with.
             st.history = edit::History::new(st.snap());
         }
@@ -361,6 +381,13 @@ impl EditState {
         }
     }
 
+    /// The crop frame already has the chosen ratio's shape (to within 0.5%),
+    /// or no ratio is chosen.
+    fn crop_has_aspect(&self) -> bool {
+        self.aspect()
+            .is_none_or(|a| ((self.crop[2] / self.crop[3]) / a - 1.0).abs() < 0.005)
+    }
+
     /// The crop frame takes in the whole (turned) photo, to within half a pixel.
     fn crop_is_whole_canvas(&self) -> bool {
         let g = self.geo();
@@ -462,7 +489,7 @@ impl EditState {
             self.refit(false);
         }
         if ui.button("Reset crop").clicked() {
-            self.ratio = 0;
+            self.ratio = ORIGINAL;
             self.crop_auto = true;
             self.refit(true);
         }
@@ -535,7 +562,7 @@ impl EditState {
         ui.add_space(4.0);
         if ui.button("Reset all").clicked() {
             self.params = EditParams::default();
-            self.ratio = 0;
+            self.ratio = ORIGINAL;
             self.crop_auto = true;
             self.refit(true);
         }

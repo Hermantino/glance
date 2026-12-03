@@ -44,12 +44,12 @@ glance isn't meant to become yet another image editor or photo library manager. 
 
 - **Browse**: start with a photo, a folder, or nothing (the current folder), then open others from the toolbar (the desktop's own file chooser) or by dropping a photo or folder onto the window; ←/→ go through every photo in the folder. Neighbouring photos are preloaded, so stepping through is instant. Wheel zoom, drag to pan, double-click for 1:1, fullscreen. Drag the photo out of the window (when it fits) onto a file manager to copy it, or onto a terminal to type its path. Zooming in loads the full-resolution photo on demand, so you can check focus at true 100%; the status bar shows the zoom level and whether you're seeing full resolution, and clicking it offers Fit, 50%, 100% and 200%. Edited photos are shown at full resolution too, with the edits applied.
 - **Formats**: JPEG, PNG, TIFF, WebP, GIF, BMP, HEIC/HEIF/AVIF (including Fujifilm `.HIF`, via the system's libheif), and RAW files through their embedded preview.
-- **Edit**: crop with ratio presets (2:3 for 10×15 cm / 4×6″, 5:7, 4:5, A4, square…), free rotation up to ±45° in 0.1° steps (slider, or drag a knob next to a corner) plus 90° turns, rule-of-thirds guides, exposure and gamma. Undo and redo with Ctrl+Z / Ctrl+Shift+Z. Hold B to compare with the original. Edits are non-destructive until saved; saving makes a copy by default (overwrite, or overwrite with a backup, in Preferences).
+- **Edit**: crop with ratio presets (2:3 for 10×15 cm / 4×6″, 5:7, 4:5, A4, square…), free rotation up to ±45° in 0.1° steps (slider, or drag a knob next to a corner) plus 90° turns, rule-of-thirds guides, exposure and gamma. Undo and redo with Ctrl+Z / Ctrl+Shift+Z. Hold B to compare with the original. Edits are non-destructive until saved; saving makes a copy by default (overwrite, or overwrite with a backup, in Preferences). After Done, the toolbar says "edited, not saved" with a Save button (or Ctrl+S), and quitting offers to save them first.
 - **Print**: any CUPS printer or saved preset; paper size, feeder, paper type, colour or black & white (picked from the photo), ink levels, fill or fit, orientation, margins, copies, and a live preview with print size and the photo's ppi. The page is composed at the exact paper size, at the resolution the printer's driver prints at (found from CUPS or the printer, shown in the dialog, and changeable), and sent as a PDF with no CUPS scaling, so photos are never stretched or resampled into jagged lines. Remembers the options last used with each printer.
-- **Print queue**: mark photos with Space while browsing (say, a freshly filled SD card), then print them all in one go, one per sheet. Edits are kept per photo. With the queue panel open, the photo you're viewing is outlined in the list, which follows you as you browse.
+- **Print queue**: mark photos with Space, or with "Add to print queue" in the photo's corner, while browsing (say, a freshly filled SD card), then print them all in one go, one per sheet: P or the toolbar's Print (it shows the count) prints the queue, and the print dialog can switch to only the photo on screen. Thumbnails under the print preview show every sheet; × leaves one out of that print. Once the printer has finished a job (glance follows it in CUPS), its photos leave the queue; if the job is cancelled they stay. Edits are kept per photo. With the queue panel open, the photo you're viewing is outlined in the list, which follows you as you browse.
 - **Details**: a side panel with file size, dimensions, camera, lens, focal length, aperture, shutter speed, ISO, date taken and location, read from EXIF (including RAW files from most cameras).
 - **Omarchy**: on [Omarchy](https://omarchy.org), glance follows your theme live (accent, background, corner style), like Omarchy's own apps. On other desktops it keeps its own amber look.
-- **RAW**: shows the camera's embedded JPEG preview, and "Develop RAW…" opens the file in an installed RAW developer (darktable, RapidRAW, RawTherapee, ART…). glance does not develop RAW files itself.
+- **RAW**: shows the camera's embedded JPEG preview. A RAW shot together with a JPEG or HEIF (RAW+JPEG on the camera) is listed once, as the JPEG. "Develop RAW…", next to the file name, opens the file in an installed RAW developer (darktable, RapidRAW, RawTherapee, ART…). glance does not develop RAW files itself.
 
 ## Known limitations
 
@@ -86,8 +86,9 @@ Printed with glance on a printer not listed here? [Tell us how it went](https://
 | Ctrl+O / Ctrl+Shift+O | Open a photo / a folder |
 | Space | Add the photo to the print queue, or remove it |
 | E | Edit |
-| P or Ctrl+P | Print this photo |
-| Shift+P | Print the queue |
+| Ctrl+S | Save the edits (after Done in Edit) |
+| P or Ctrl+P | Print: the print queue when it has photos (the dialog can switch to only this photo), otherwise this photo |
+| Shift+P | Print only this photo |
 | I | Photo details |
 | F or F11 | Fullscreen (Esc leaves it) |
 | 0 / 1 / 2 | Zoom: fit / 100% (actual pixels) / 200% (also from the zoom readout in the status bar) |
@@ -184,6 +185,7 @@ Unless you explicitly state otherwise, any contribution intentionally submitted 
 ## Acknowledgements
 
 - [egui / eframe](https://github.com/emilk/egui) for the UI, [image](https://github.com/image-rs/image) for decoding, [kamadak-exif](https://github.com/kamadak/exif-rs) for EXIF, [wayland-rs](https://github.com/Smithay/wayland-rs) for dragging photos in and out, [rfd](https://github.com/PolyMeilex/rfd) for the file chooser.
+- Text font: [Noto Sans](https://notofonts.github.io/) (OFL, see [assets/NotoSans-LICENSE-OFL.txt](assets/NotoSans-LICENSE-OFL.txt)).
 - Fonts bundled by egui: Ubuntu (Ubuntu Font Licence), Hack (MIT and Bitstream Vera licence), Noto Emoji (OFL), emoji-icon-font (MIT).
 - Icons from [Phosphor Icons](https://phosphoricons.com/) (MIT, see [assets/Phosphor-LICENSE-MIT.txt](assets/Phosphor-LICENSE-MIT.txt)).
 - Screenshot photo: Ogawara, Japan, by the author.

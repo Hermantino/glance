@@ -5,7 +5,7 @@ use crate::print::{self, Orient, PpdOption, Scale, Sheet};
 use crate::sharpen;
 use crate::tex::Tex;
 use crate::theme;
-use crate::{App, ICON_DROP, ICON_NEXT, ICON_PREV, ICON_PRINT, Msg, files};
+use crate::{App, ICON_DROP, ICON_PRINT, Msg, files};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use std::path::PathBuf;
 
@@ -47,6 +47,16 @@ pub(crate) struct PrintUi {
     pub(crate) test_sheet: Option<sharpen::TestCrop>,
     /// The demo presses "Crop…" as soon as it shows.
     pub(crate) press_crop: bool,
+    /// Opened with P while photos are queued: the queue, and the photo on
+    /// screen, so the dialog can switch between them.
+    pub(crate) choice: Option<PrintChoice>,
+}
+
+/// What P offers when the queue has photos: all of them, or only the one on screen.
+pub(crate) struct PrintChoice {
+    pub(crate) queue: Vec<PathBuf>,
+    pub(crate) this: PathBuf,
+    pub(crate) only_this: bool,
 }
 
 impl App {
@@ -81,9 +91,33 @@ impl App {
             sharpen: sharpen::Level::default(),
             test_sheet: sharpen::TestCrop::from_env(),
             press_crop: false,
+            choice: None,
         };
         self.printing = Some(ui);
         self.print_fill_dests();
+    }
+
+    /// P and the toolbar's Print: the print queue when it has photos (with a
+    /// switch to only the photo on screen), otherwise the photo on screen.
+    /// `only_this` (Shift+P) prints the photo on screen whatever is queued.
+    pub(crate) fn print_shown_or_queue(&mut self, only_this: bool) {
+        let Some(this) = self.current().cloned() else {
+            return;
+        };
+        let queue = self.waiting();
+        if only_this || queue.is_empty() || queue == [this.clone()] {
+            self.open_print(vec![this]);
+            return;
+        }
+        self.ensure_thumb(&this);
+        self.open_print(queue.clone());
+        if let Some(pu) = self.printing.as_mut() {
+            pu.choice = Some(PrintChoice {
+                queue,
+                this,
+                only_this: false,
+            });
+        }
     }
 
     /// Give the open print dialog the printer list, once known, and pick the printer.
@@ -232,16 +266,12 @@ impl App {
                         }
                     }
                     if n_pages > 1 {
-                        ui.horizontal(|ui| {
-                            ui.add_space(110.0);
-                            if ui.button(ICON_PREV).clicked() && pu.page > 0 {
-                                pu.page -= 1;
-                            }
-                            ui.label(format!("Sheet {} of {n_pages}", pu.page + 1));
-                            if ui.button(ICON_NEXT).clicked() && pu.page + 1 < n_pages {
-                                pu.page += 1;
-                            }
-                        });
+                        ui.add_space(6.0);
+                        if let Some(drop) = batch_strip(ui, &mut pu, &items) {
+                            // Out of this print only: the queue keeps it.
+                            pu.items.remove(drop);
+                            pu.page = pu.page.min(pu.items.len() - 1);
+                        }
                     }
                 });
 
@@ -251,6 +281,43 @@ impl App {
                         .num_columns(2)
                         .spacing([10.0, 8.0])
                         .show(ui, |ui| {
+                            if let Some(c) = pu.choice.as_mut() {
+                                ui.label("Photos");
+                                let mut only = c.only_this;
+                                let in_queue = c.queue.contains(&c.this);
+                                ui.horizontal(|ui| {
+                                    ui.add_enabled_ui(!pu.busy, |ui| {
+                                        ui.selectable_value(
+                                            &mut only,
+                                            false,
+                                            format!("The queue · {}", c.queue.len()),
+                                        )
+                                        .on_hover_text("Every photo in the print queue, one per sheet");
+                                        ui.selectable_value(&mut only, true, "Only this photo")
+                                            .on_hover_text(format!(
+                                                "{}{}\nShift+P opens the print on it directly",
+                                                files::file_name(&c.this),
+                                                if in_queue { "" } else { " (not in the queue)" }
+                                            ));
+                                    });
+                                    // On screen is another photo than the preview
+                                    // shows: say so, at full strength, as printing
+                                    // the wrong photos wastes paper.
+                                    if !in_queue && !c.only_this {
+                                        ui.label("the photo on screen isn't in it");
+                                    }
+                                });
+                                if only != c.only_this {
+                                    c.only_this = only;
+                                    pu.items = if only {
+                                        vec![c.this.clone()]
+                                    } else {
+                                        c.queue.clone()
+                                    };
+                                    pu.page = 0;
+                                }
+                                ui.end_row();
+                            }
                             ui.label("Printer");
                             let cur = pu
                                 .dests
@@ -457,8 +524,22 @@ impl App {
                     let _ = tx2.send(Msg::PrintProgress(m));
                     ctx3.request_repaint();
                 });
-                let _ = tx.send(Msg::Printed(res));
+                // Follow the job until it's printed, so its photos can leave
+                // the queue then (and stay in it if it's cancelled).
+                let id = res.as_ref().ok().and_then(|m| print::job_id(m));
+                let watched: Vec<PathBuf> = match (&id, job.test_sheet) {
+                    (Some(_), None) => job.items.iter().map(|(p, _)| p.clone()).collect(),
+                    _ => Vec::new(),
+                };
+                let _ = tx.send(Msg::Printed(res, watched.clone()));
                 ctx2.request_repaint();
+                if let Some(id) = id
+                    && !watched.is_empty()
+                {
+                    let res = print::wait_job(&id);
+                    let _ = tx.send(Msg::PrintDone(watched, res));
+                    ctx2.request_repaint();
+                }
             });
         }
         if !close {
@@ -505,6 +586,81 @@ impl App {
             None => self.printing = self.print_paused.take(),
         }
     }
+}
+
+/// The photos of a batch as a row of thumbnails under the preview: the one
+/// shown is outlined, a click shows another, and × leaves one out of this
+/// print. Returns the photo to leave out.
+fn batch_strip(ui: &mut egui::Ui, pu: &mut PrintUi, items: &[PreviewItem]) -> Option<usize> {
+    const SIDE: f32 = 52.0;
+    let mut drop = None;
+    egui::ScrollArea::horizontal()
+        .id_salt("batch")
+        .max_width(400.0)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (i, (path, _, tex)) in items.iter().enumerate() {
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(SIDE), Sense::click());
+                    let p = ui.painter();
+                    p.rect_filled(r, 4.0, Color32::from_gray(40));
+                    if let Some(t) = tex {
+                        let sz = t.size_vec2();
+                        let k = (r.width() / sz.x).min(r.height() / sz.y);
+                        p.image(
+                            t.id_for(k * ui.ctx().pixels_per_point()),
+                            Rect::from_center_size(r.center(), sz * k),
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    }
+                    let shown = i == pu.page;
+                    // By the pointer's position, not `hovered()`: over the ×
+                    // the thumbnail itself isn't hovered, and the × would
+                    // vanish the frame after it appears.
+                    let over = ui.rect_contains_pointer(r);
+                    if shown || over {
+                        let c = if shown {
+                            theme::accent()
+                        } else {
+                            ui.visuals().widgets.hovered.fg_stroke.color
+                        };
+                        p.rect_stroke(r, 4.0, Stroke::new(2.0, c), egui::StrokeKind::Outside);
+                    }
+                    let resp = resp.on_hover_text(format!(
+                        "{} · sheet {} of {}",
+                        files::file_name(path),
+                        i + 1,
+                        items.len()
+                    ));
+                    if resp.clicked() && !pu.busy {
+                        pu.page = i;
+                    }
+                    // × in the corner while the pointer is over the thumbnail.
+                    if over && !pu.busy {
+                        let x = Rect::from_min_size(
+                            r.right_top() + Vec2::new(-18.0, 2.0),
+                            Vec2::splat(16.0),
+                        );
+                        let xr = ui
+                            .interact(x, ui.scope_id().with(("drop", i)), Sense::click())
+                            .on_hover_text("Leave out of this print (it stays in the queue)");
+                        p.circle_filled(x.center(), 8.0, Color32::from_black_alpha(200));
+                        p.text(
+                            x.center(),
+                            Align2::CENTER_CENTER,
+                            crate::ICON_CLOSE,
+                            FontId::proportional(11.0),
+                            Color32::WHITE,
+                        );
+                        if xr.clicked() {
+                            drop = Some(i);
+                        }
+                    }
+                }
+            });
+        });
+    ui.weak(format!("Sheet {} of {}", pu.page + 1, items.len()));
+    drop
 }
 
 /// Resolutions offered besides the driver's own.

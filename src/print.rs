@@ -923,6 +923,61 @@ pub fn ink_levels(dest: &str) -> Vec<(String, i32, [u8; 3])> {
         .collect()
 }
 
+/// The CUPS job id in lp's answer: "request id is EPSON-46 (1 file(s))".
+pub fn job_id(lp_out: &str) -> Option<String> {
+    let rest = lp_out.split("request id is ").nth(1)?;
+    rest.split_whitespace().next().map(str::to_string)
+}
+
+/// How job `id` ended, from `lpstat -o` (`active`: jobs not done yet) and
+/// `lpstat -l -W completed -o` (`done`). None while it's waiting or printing,
+/// or held by the printer (out of paper, say): it can still finish.
+pub(crate) fn job_outcome(id: &str, active: &str, done: &str) -> Option<Result<(), String>> {
+    let is_job = |l: &str| l.split_whitespace().next() == Some(id);
+    if active.lines().any(is_job) {
+        return None;
+    }
+    let mut lines = done.lines().skip_while(|l| !is_job(l));
+    if lines.next().is_none() {
+        // Gone from both lists: CUPS keeps no history here, so it finished.
+        return Some(Ok(()));
+    }
+    let alerts = lines
+        .take_while(|l| l.starts_with(char::is_whitespace))
+        .find_map(|l| l.trim().strip_prefix("Alerts:"))
+        .unwrap_or("")
+        .trim();
+    Some(if alerts.contains("job-completed") {
+        Ok(())
+    } else if alerts.contains("canceled") {
+        Err("was cancelled".into())
+    } else if alerts.contains("aborted") {
+        Err("was stopped by the print system".into())
+    } else {
+        Err(format!("ended without printing ({alerts})"))
+    })
+}
+
+/// Wait until CUPS is done with job `id`: Ok once it printed.
+pub fn wait_job(id: &str) -> Result<(), String> {
+    let mut failures = 0;
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let lists = run("lpstat", &["-o"]).zip(run("lpstat", &["-l", "-W", "completed", "-o"]));
+        let Some((active, done)) = lists else {
+            failures += 1;
+            if failures > 20 {
+                return Err("couldn't be followed (lpstat fails)".into());
+            }
+            continue;
+        };
+        failures = 0;
+        if let Some(res) = job_outcome(id, &active, &done) {
+            return res;
+        }
+    }
+}
+
 fn submit(
     dest: &str,
     options: &[(String, String)],
@@ -1019,6 +1074,28 @@ fn write_pdf(sheets: &[(Vec<u8>, u32, u32)], page_w: f32, page_h: f32) -> Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job_outcome_reads_lpstat() {
+        let id = "EPSON_ET-8500_Series-46";
+        assert_eq!(
+            job_id("request id is EPSON_ET-8500_Series-46 (1 file(s))\n").as_deref(),
+            Some(id)
+        );
+        let active = "EPSON_ET-8500_Series-46 me 2371584 Thu Dec  3 15:18:12 2026\n";
+        let done = "EPSON_ET-8500_Series-46 me 2371584 Thu Dec  3 15:18:12 2026\n\tStatus: \n\tAlerts: job-completed-successfully\n\tqueued for EPSON_ET-8500_Series\nEPSON_ET-8500_Series-45 me 811008 Wed\n\tAlerts: job-canceled-by-user\n";
+        assert_eq!(job_outcome(id, active, done), None, "still printing");
+        // Job "-4" isn't the "-46" still printing (and isn't in the history).
+        assert_eq!(
+            job_outcome("EPSON_ET-8500_Series-4", active, ""),
+            Some(Ok(()))
+        );
+        assert_eq!(job_outcome(id, "", done), Some(Ok(())));
+        assert_eq!(
+            job_outcome("EPSON_ET-8500_Series-45", "", done),
+            Some(Err("was cancelled".into()))
+        );
+    }
 
     #[test]
     fn ppd_resolution_epson_paper_types() {

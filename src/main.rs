@@ -16,6 +16,8 @@ mod raw;
 mod sharpen;
 mod tex;
 mod theme;
+#[cfg(test)]
+mod ui_tour;
 
 use config::{Config, SaveMode};
 use dialog::Kind;
@@ -66,6 +68,7 @@ const ICON_INFO: &str = "\u{E2CE}";
 const ICON_CLOSE: &str = "\u{E4F6}";
 const ICON_QUEUE: &str = "\u{E466}";
 const ICON_IN_QUEUE: &str = "\u{E184}";
+const ICON_ADD: &str = "\u{E3D4}";
 const ICON_TRASH: &str = "\u{E4A6}";
 const ICON_DROP: &str = "\u{E210}";
 const ICON_EYE: &str = "\u{E220}";
@@ -73,14 +76,29 @@ const ICON_UNDO: &str = "\u{E08A}";
 const ICON_REDO: &str = "\u{E08C}";
 const ICON_OPEN: &str = "\u{E256}";
 
-/// An image as egui takes it for a texture.
+// Noto Sans (OFL, assets/NotoSans-LICENSE-OFL.txt), the UI text font: egui's
+// own, Ubuntu Light, is thin and reads dim on dark panels at UI sizes.
+const TEXT_FONT: &[u8] = include_bytes!("../assets/NotoSans-Regular.ttf");
+
+/// Noto Sans for text, with egui's fonts and Phosphor icons behind it for
+/// what it lacks; and one type scale for the whole app.
 fn install_fonts(ctx: &egui::Context) {
+    use egui::{FontFamily, FontId, TextStyle};
     let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "noto-sans".into(),
+        Arc::new(egui::FontData::from_static(TEXT_FONT)),
+    );
     fonts.font_data.insert(
         "phosphor".into(),
         Arc::new(egui::FontData::from_static(ICON_FONT)),
     );
-    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+    fonts
+        .families
+        .entry(FontFamily::Proportional)
+        .or_default()
+        .insert(0, "noto-sans".into());
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
         fonts
             .families
             .entry(family)
@@ -88,6 +106,28 @@ fn install_fonts(ctx: &egui::Context) {
             .push("phosphor".into());
     }
     ctx.set_fonts(fonts);
+    ctx.all_styles_mut(|s| {
+        s.text_styles = [
+            (
+                TextStyle::Small,
+                FontId::new(11.0, FontFamily::Proportional),
+            ),
+            (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
+            (
+                TextStyle::Button,
+                FontId::new(14.0, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Heading,
+                FontId::new(19.0, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Monospace,
+                FontId::new(13.0, FontFamily::Monospace),
+            ),
+        ]
+        .into();
+    });
 }
 
 struct Entry {
@@ -97,6 +137,11 @@ struct Entry {
     file_size: u64,
     /// Details for the info panel, read in the background with the photo.
     info: Arc<info::Info>,
+    /// Its RAW file (itself, or the RAW twin hidden from the list), found in
+    /// the background so the toolbar never reads the disk.
+    raw: Option<PathBuf>,
+    /// Edits can only be saved as a JPEG copy (RAW, HEIF, 16-bit).
+    copy_only: bool,
 }
 
 enum Slot {
@@ -110,7 +155,11 @@ enum Msg {
     Edited(PathBuf, EditParams, Tex),
     /// Source, the edits saved, and (written file, whether its camera info was kept).
     Saved(PathBuf, EditParams, Result<(PathBuf, bool), String>),
-    Printed(Result<String, String>),
+    /// The job went to CUPS (or didn't), and the photos glance now follows
+    /// until the job is done (none for a test sheet).
+    Printed(Result<String, String>, Vec<PathBuf>),
+    /// CUPS is done with a job of these photos: Ok if it printed.
+    PrintDone(Vec<PathBuf>, Result<(), String>),
     PrintProgress(String),
     FullRes(PathBuf, EditParams, Result<Tex, String>),
     /// The Omarchy theme was switched (None: no longer on an Omarchy theme).
@@ -186,6 +235,9 @@ struct App {
     info_open: bool,
     /// Photos marked for printing (Space), in the order they were added.
     queue: Vec<PathBuf>,
+    /// Photos in print jobs that CUPS hasn't finished: they leave the queue
+    /// once printed, and P doesn't offer them again meanwhile.
+    in_print: Vec<PathBuf>,
     queue_open: bool,
     /// Photo the queue list last scrolled to, so it follows browsing only on change.
     queue_scrolled: Option<PathBuf>,
@@ -219,6 +271,8 @@ struct App {
     quit_prompt: bool,
     /// Quitting was confirmed: don't ask again.
     quit_confirmed: bool,
+    /// "Save and quit": the photos still to save, then glance quits.
+    save_then_quit: Vec<(PathBuf, EditParams)>,
     /// Quit once the save or print under way has finished.
     close_when_idle: bool,
     /// When glance started (the folder was just read: no need to read it
@@ -272,6 +326,7 @@ impl App {
             ),
             info_open: false,
             queue: Vec::new(),
+            in_print: Vec::new(),
             queue_open: false,
             queue_scrolled: None,
             fullres: None,
@@ -296,6 +351,7 @@ impl App {
             saved: HashMap::new(),
             quit_prompt: false,
             quit_confirmed: false,
+            save_then_quit: Vec::new(),
             close_when_idle: false,
         };
         app.go(idx);
@@ -523,6 +579,8 @@ impl App {
                     file_size,
                     // The file was just read, so this comes from memory, not the disk.
                     info: Arc::new(info::read(&path, full, file_size)),
+                    raw: files::raw_sibling(&path),
+                    copy_only: files::read_only_format(&path),
                 }
             });
             // Browsed past before it was read: nothing to report (it was
@@ -537,7 +595,7 @@ impl App {
 
     /// Read the folder again now (after a save, for the new copy).
     fn reload_dir(&mut self) {
-        let list = files::list_dir(&self.dir);
+        let list = files::list_photos(&self.dir);
         self.apply_listing(list);
     }
 
@@ -546,7 +604,7 @@ impl App {
     fn reload_dir_in_background(&mut self) {
         let (tx, ctx, dir) = (self.tx.clone(), self.ctx.clone(), self.dir.clone());
         std::thread::spawn(move || {
-            let list = files::list_dir(&dir);
+            let list = files::list_photos(&dir);
             let _ = tx.send(Msg::Listed(dir, list));
             ctx.request_repaint();
         });
@@ -611,11 +669,7 @@ impl App {
                 }
                 Msg::Saved(src, params, res) => {
                     self.busy_saving = false;
-                    if self.close_when_idle {
-                        // Quit was asked for while saving: now it can go ahead.
-                        self.close_when_idle = false;
-                        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
+                    let ok = res.is_ok();
                     match res {
                         Ok((dst, meta)) => {
                             if dst != src {
@@ -649,10 +703,23 @@ impl App {
                         }
                         Err(e) => self.set_error(format!("Save failed: {e}")),
                     }
+                    // "Save and quit": the next photo, if this one went well.
+                    if !ok {
+                        self.save_then_quit.clear();
+                    }
+                    if let Some((p, params)) = self.save_then_quit.pop() {
+                        self.save(p, params);
+                    } else if self.close_when_idle {
+                        // Quit was asked for while saving: now it can go ahead
+                        // (and asks again if a save failed and edits are left).
+                        self.close_when_idle = false;
+                        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
                 }
-                Msg::Printed(res) => match res {
+                Msg::Printed(res, watched) => match res {
                     Ok(m) => {
                         self.printing = None;
+                        self.in_print.extend(watched);
                         self.set_status(format!("Sent to printer: {m}"));
                         if self.close_when_idle {
                             self.close_when_idle = false;
@@ -677,6 +744,33 @@ impl App {
                         if self.fullres.is_some() {
                             self.full_arrived = Some(Instant::now());
                         }
+                    }
+                }
+                Msg::PrintDone(items, res) => {
+                    for p in &items {
+                        if let Some(i) = self.in_print.iter().position(|q| q == p) {
+                            self.in_print.remove(i);
+                        }
+                    }
+                    let was_queued = items.iter().filter(|p| self.queue.contains(p)).count();
+                    let what = match items.as_slice() {
+                        [p] => files::file_name(p),
+                        _ => format!("{} photos", items.len()),
+                    };
+                    match res {
+                        Ok(()) => {
+                            self.queue.retain(|q| !items.contains(q));
+                            self.set_status(if was_queued > 0 {
+                                format!("Printed {what}: taken out of the print queue")
+                            } else {
+                                format!("Printed {what}")
+                            });
+                        }
+                        Err(e) => self.set_status(if was_queued > 0 {
+                            format!("The print of {what} {e}: still in the print queue")
+                        } else {
+                            format!("The print of {what} {e}")
+                        }),
                     }
                 }
                 Msg::PrintProgress(m) => {
@@ -825,6 +919,15 @@ impl App {
         Some(tex)
     }
 
+    /// The queue without the photos printing right now: what P prints.
+    fn waiting(&self) -> Vec<PathBuf> {
+        self.queue
+            .iter()
+            .filter(|p| !self.in_print.contains(p))
+            .cloned()
+            .collect()
+    }
+
     fn toggle_queue(&mut self) {
         let Some(p) = self.current().cloned() else {
             return;
@@ -925,6 +1028,15 @@ impl App {
             self.choose(open_folder);
         }
         let space = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Space));
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S))
+            && let Some(p) = self.current().cloned()
+        {
+            match self.edits.get(&p).copied() {
+                Some(params) if self.saved.get(&p) != Some(&params) => self.save(p, params),
+                Some(_) => self.set_status("Already saved"),
+                None => self.set_status("Nothing to save: no edits (E to edit)"),
+            }
+        }
         if ctx.input(|i| i.key_pressed(Key::F5)) {
             self.reload_dir_in_background();
         }
@@ -972,11 +1084,7 @@ impl App {
         }
         if p {
             let shift = ctx.input(|i| i.modifiers.shift);
-            if shift && !self.queue.is_empty() {
-                self.open_print(self.queue.clone());
-            } else if let Some(path) = self.current().cloned() {
-                self.open_print(vec![path]);
-            }
+            self.print_shown_or_queue(shift);
         }
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         if f {
@@ -1047,8 +1155,36 @@ impl App {
             if let Some(p) = self.current().cloned() {
                 ui.label(egui::RichText::new(files::file_name(&p)).strong());
                 ui.weak(format!("{} / {}", self.idx + 1, n));
-                if self.edits.contains_key(&p) {
-                    ui.colored_label(theme::accent(), format!("{ICON_EDIT} edited"));
+                let entry = self.current_entry();
+                // The RAW belongs with the file it was shot with, not with
+                // glance's own actions on the right.
+                if let Some(raw) = entry.as_ref().and_then(|e| e.raw.clone())
+                    && ui
+                        .small_button("Develop RAW…")
+                        .on_hover_text(format!(
+                            "Open {} in a RAW developer",
+                            files::file_name(&raw)
+                        ))
+                        .clicked()
+                {
+                    self.develop_raw(raw);
+                }
+                if let Some(params) = self.edits.get(&p).copied() {
+                    let saved = self.saved.get(&p) == Some(&params);
+                    if saved {
+                        ui.colored_label(theme::accent(), format!("{ICON_EDIT} edited, saved"));
+                    } else {
+                        ui.colored_label(theme::accent(), format!("{ICON_EDIT} edited, not saved"));
+                        let copy_only = entry.as_ref().is_some_and(|e| e.copy_only);
+                        let (label, hint) = edit_ui::save_label(copy_only, self.config.save_mode);
+                        if ui
+                            .add_enabled(!self.busy_saving, egui::Button::new(label).small())
+                            .on_hover_text(format!("{hint} (Ctrl+S)"))
+                            .clicked()
+                        {
+                            self.save(p.clone(), params);
+                        }
+                    }
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1077,13 +1213,32 @@ impl App {
                     self.info_open &= !self.queue_open;
                 }
                 let ready = self.current_entry().is_some();
+                // With photos queued, Print prints them (the dialog can switch
+                // to only the photo on screen), and says how many.
+                let waiting = self.waiting().len();
+                let (plabel, phint) = match waiting {
+                    0 => (
+                        format!("{ICON_PRINT} Print"),
+                        "Print this photo (P)".to_string(),
+                    ),
+                    n => (
+                        format!("{ICON_PRINT} Print {n}"),
+                        format!(
+                            "Print the {} in the queue (P)\nOnly this photo: Shift+P",
+                            if n == 1 {
+                                "photo".to_string()
+                            } else {
+                                format!("{n} photos")
+                            }
+                        ),
+                    ),
+                };
                 if ui
-                    .add_enabled(ready, egui::Button::new(format!("{ICON_PRINT} Print")))
-                    .on_hover_text("Print (P)")
+                    .add_enabled(ready || waiting > 0, egui::Button::new(plabel))
+                    .on_hover_text(phint)
                     .clicked()
-                    && let Some(path) = self.current().cloned()
                 {
-                    self.open_print(vec![path]);
+                    self.print_shown_or_queue(false);
                 }
                 if ui
                     .add_enabled(ready, egui::Button::new(format!("{ICON_EDIT} Edit")))
@@ -1091,15 +1246,6 @@ impl App {
                     .clicked()
                 {
                     self.start_edit();
-                }
-                if let Some(p) = self.current()
-                    && let Some(raw) = files::raw_sibling(p, &self.files)
-                    && ui
-                        .button("Develop RAW…")
-                        .on_hover_text(files::file_name(&raw))
-                        .clicked()
-                {
-                    self.develop_raw(raw);
                 }
             });
         });
@@ -1117,18 +1263,21 @@ impl App {
         });
         if self.queue.is_empty() {
             ui.add_space(8.0);
-            ui.label("Press Space on a photo to add it here. Then print them all in one go, one photo per sheet.");
+            ui.label("Add photos with Space, or with \u{201c}Add to print queue\u{201d} in the photo\u{2019}s corner. Then P prints them all in one go, one photo per sheet.");
             return;
         }
+        let waiting = self.waiting();
         ui.horizontal(|ui| {
-            if ui
-                .button(match self.queue.len() {
+            if waiting.is_empty() {
+                ui.weak("Printing…");
+            } else if ui
+                .button(match waiting.len() {
                     1 => format!("{ICON_PRINT} Print 1 photo…"),
                     n => format!("{ICON_PRINT} Print {n} photos…"),
                 })
                 .clicked()
             {
-                self.open_print(self.queue.clone());
+                self.open_print(waiting.clone());
             }
             if ui.button(format!("{ICON_TRASH} Clear")).clicked() {
                 self.queue.clear();
@@ -1168,7 +1317,10 @@ impl App {
                     }
                     ui.vertical(|ui| {
                         ui.label(files::file_name(path));
-                        if self.edits.contains_key(path) {
+                        if self.in_print.contains(path) {
+                            ui.weak("printing…")
+                                .on_hover_text("Leaves the queue once the printer is done with it");
+                        } else if self.edits.contains_key(path) {
                             ui.colored_label(theme::accent(), "edited");
                         }
                     });
@@ -1252,12 +1404,29 @@ impl App {
     fn statusbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if let Some(e) = self.current_entry() {
-                ui.weak(format!(
-                    "{} × {} px · {}",
-                    e.full.0,
-                    e.full.1,
-                    info::human_size(e.file_size)
-                ));
+                // With a crop or rotation, the size the photo will be saved
+                // and printed at, not the file's.
+                let params = self
+                    .current()
+                    .and_then(|p| self.edits.get(p))
+                    .copied()
+                    .unwrap_or_default();
+                let (w, h) = params.output_size(e.full.0 as f32, e.full.1 as f32);
+                let (w, h) = (w.round() as u32, h.round() as u32);
+                if (w, h) == e.full {
+                    ui.weak(format!(
+                        "{} × {} px · {}",
+                        e.full.0,
+                        e.full.1,
+                        info::human_size(e.file_size)
+                    ));
+                } else {
+                    ui.weak(format!(
+                        "{w} × {h} px edited · {}",
+                        info::human_size(e.file_size)
+                    ))
+                    .on_hover_text(format!("The file is {} × {} px", e.full.0, e.full.1));
+                }
                 if !self.zoom_text.is_empty() {
                     ui.weak("·");
                     ui.menu_button(egui::RichText::new(&self.zoom_text).weak(), |ui| {
@@ -1277,7 +1446,6 @@ impl App {
                     .on_hover_text("Zoom: Fit, 50%, 100% (actual pixels), 200%");
                 }
             }
-            ui.weak(format!("· {}", files::display_path(&self.dir)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button(egui::RichText::new("? Shortcuts").weak())
@@ -1286,6 +1454,16 @@ impl App {
                 {
                     self.shortcuts_open = true;
                 }
+                // The folder in what room is left, shortened from the start
+                // so its own name stays readable.
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let full = files::display_path(&self.dir);
+                    let shown = fit_path(ui, &full, ui.available_width() - 16.0);
+                    let r = ui.weak(format!("· {shown}"));
+                    if shown != full {
+                        r.on_hover_text(full);
+                    }
+                });
             });
         });
     }
@@ -1314,6 +1492,51 @@ impl App {
         let hotspot = ((rel.x * tw as f32) as i32, (rel.y * th as f32) as i32);
         if dnd.start(path, Some((thumb.as_raw(), tw, th)), hotspot, scale as i32) {
             self.dnd_from = Some(from);
+        }
+    }
+
+    /// The print-queue badge in the photo's corner: "In print queue" while it
+    /// is, and "Add to print queue" while the pointer is over the photo, so the
+    /// queue can be filled with the mouse too. A click does what Space does.
+    fn queue_badge(&mut self, ui: &egui::Ui, painter: &egui::Painter, rect: Rect, path: &Path) {
+        let queued = self.queue.iter().any(|q| q == path);
+        if !queued && !ui.rect_contains_pointer(rect) {
+            return;
+        }
+        let (text, colour) = if queued {
+            (format!("{ICON_IN_QUEUE}  In print queue"), theme::accent())
+        } else {
+            (
+                format!("{ICON_ADD}  Add to print queue"),
+                Color32::from_gray(235),
+            )
+        };
+        let galley = painter.layout_no_wrap(text, FontId::proportional(13.0), colour);
+        let r = Rect::from_min_size(
+            rect.min + Vec2::new(12.0, 12.0),
+            Vec2::new(galley.size().x + 28.0, 28.0),
+        );
+        let resp = ui
+            .interact(r, ui.scope_id().with("queue-badge"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if queued {
+                "Click (or Space) to take it out of the queue"
+            } else {
+                "Click (or Space) to add it; print the queue with P"
+            });
+        let alpha = if resp.hovered() { 230 } else { 170 };
+        painter.rect_filled(r, 14.0, Color32::from_black_alpha(alpha));
+        if resp.hovered() {
+            painter.rect_stroke(
+                r,
+                14.0,
+                Stroke::new(1.0, colour.gamma_multiply(0.6)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        painter.galley(r.center() - galley.size() / 2.0, galley, colour);
+        if resp.clicked() {
+            self.toggle_queue();
         }
     }
 
@@ -1508,20 +1731,7 @@ impl App {
                     painter.galley(r.center() - galley.size() / 2.0, galley, color);
                     ui.ctx().request_repaint_after(Duration::from_millis(40));
                 }
-                if self.queue.contains(&path) {
-                    let r = Rect::from_min_size(
-                        rect.min + Vec2::new(12.0, 12.0),
-                        Vec2::new(150.0, 26.0),
-                    );
-                    painter.rect_filled(r, 13.0, Color32::from_black_alpha(180));
-                    painter.text(
-                        r.center(),
-                        Align2::CENTER_CENTER,
-                        format!("{ICON_IN_QUEUE} In print queue"),
-                        FontId::proportional(13.0),
-                        theme::accent(),
-                    );
-                }
+                self.queue_badge(ui, &painter, rect, &path);
             }
             Some(Slot::Failed(err)) => {
                 painter.text(
@@ -1615,8 +1825,9 @@ impl App {
                     ("Home / End", "First / last photo"),
                     ("Space", "Add to the print queue, or remove"),
                     ("E", "Edit"),
-                    ("P", "Print this photo"),
-                    ("Shift+P", "Print the queue"),
+                    ("P", "Print: the queue if it has photos, else this photo"),
+                    ("Ctrl+S", "Save the edits"),
+                    ("Shift+P", "Print only this photo"),
                     ("I", "Photo details"),
                     ("0 / 1 / 2", "Zoom: fit / 100% / 200%"),
                     ("F or F11", "Fullscreen (Esc leaves it)"),
@@ -1674,9 +1885,14 @@ impl App {
             1..=4 => names.join(", "),
             n => format!("{} and {} more", names[..3].join(", "), n - 3),
         };
-        let pressed = dialog::Dialog::new("quit", "Unsaved edits", 420.0)
+        let save_label = match self.config.save_mode {
+            SaveMode::Copy => "Save copies and quit",
+            _ => "Save and quit",
+        };
+        let pressed = dialog::Dialog::new("quit", "Unsaved edits", 460.0)
             .button("Cancel", Kind::Cancel)
-            .button("Quit and lose the edits", Kind::Danger)
+            .button("Quit without saving", Kind::Danger)
+            .button(save_label, Kind::Main)
             .show(ctx, |ui| {
                 ui.label(if names.len() == 1 {
                     "1 photo has unsaved edits:".to_string()
@@ -1686,13 +1902,29 @@ impl App {
                 ui.add_space(4.0);
                 ui.add(egui::Label::new(egui::RichText::new(&list).strong()).wrap());
                 ui.add_space(10.0);
-                ui.label("If you quit now, these edits are lost.");
+                ui.label("Save them as set in Preferences, or quit and lose them.");
             });
         match pressed {
             Some(1) => {
                 self.quit_confirmed = true;
                 self.quit_prompt = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Some(2) => {
+                self.quit_prompt = false;
+                let mut todo: Vec<(PathBuf, EditParams)> = unsaved_edits(&self.edits, &self.saved)
+                    .into_iter()
+                    .map(|p| (p.clone(), self.edits[p]))
+                    .collect();
+                // Popped from the end: saved in name order.
+                todo.sort_by(|a, b| b.0.cmp(&a.0));
+                self.save_then_quit = todo;
+                self.close_when_idle = true;
+                if !self.busy_saving
+                    && let Some((p, params)) = self.save_then_quit.pop()
+                {
+                    self.save(p, params);
+                }
             }
             Some(_) => self.quit_prompt = false,
             None => {}
@@ -1902,6 +2134,26 @@ fn position_after_reload(list: &[PathBuf], shown: Option<&Path>, old_idx: usize)
         .unwrap_or_else(|| old_idx.min(list.len().saturating_sub(1)))
 }
 
+/// `path` shortened from the start ("…/2026/Kyoto") to fit `max` points of
+/// body text: the folder's own name is the part that tells folders apart.
+fn fit_path(ui: &egui::Ui, path: &str, max: f32) -> String {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = |s: &str| {
+        ui.ctx()
+            .fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE))
+            .size()
+            .x
+    };
+    if width(path) <= max {
+        return path.to_owned();
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    (1..parts.len())
+        .map(|skip| format!("…/{}", parts[skip..].join("/")))
+        .find(|s| width(s) <= max)
+        .unwrap_or_else(|| parts.last().copied().unwrap_or_default().to_owned())
+}
+
 fn resolve_start(start: Option<PathBuf>) -> (PathBuf, Vec<PathBuf>, usize) {
     let start = start.map(|p| std::fs::canonicalize(&p).unwrap_or(p));
     match start {
@@ -1910,23 +2162,27 @@ fn resolve_start(start: Option<PathBuf>) -> (PathBuf, Vec<PathBuf>, usize) {
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| PathBuf::from("."));
-            let mut list = files::list_dir(&dir);
+            let mut list = files::list_photos(&dir);
             let idx = match list.iter().position(|f| *f == p) {
                 Some(i) => i,
-                None => {
-                    list.insert(0, p);
-                    0
-                }
+                // A RAW opened directly whose JPEG is listed in its place.
+                None => match files::non_raw_twin(&p, &list) {
+                    Some(twin) => list.iter().position(|f| f == twin).unwrap_or(0),
+                    None => {
+                        list.insert(0, p);
+                        0
+                    }
+                },
             };
             (dir, list, idx)
         }
         Some(d) if d.is_dir() => {
-            let list = files::list_dir(&d);
+            let list = files::list_photos(&d);
             (d, list, 0)
         }
         _ => {
             let d = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            let list = files::list_dir(&d);
+            let list = files::list_photos(&d);
             (d, list, 0)
         }
     }
