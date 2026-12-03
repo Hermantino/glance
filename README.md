@@ -53,7 +53,7 @@ glance isn't meant to become yet another image editor or photo library manager. 
 
 ## Known limitations
 
-- **No colour management.** Photos are shown and printed as sRGB, so Adobe RGB or Display P3 photos look a little flat in glance. Saving keeps the photo's colour profile.
+- **Basic colour management.** Photos made in Display P3 (most phones), Adobe RGB or Rec. 2020 are converted to sRGB when opened, so they show and print with their real colours (Details says so). Saving keeps the photo's own colours and profile. Beyond that, the screen and the printer are taken to be sRGB: there are no monitor or printer profiles yet ([#11](https://github.com/Hermantino/glance/issues/11)).
 - **RAW files show the camera's embedded preview**, not a developed image. Some cameras embed a small one.
 - **One photo per sheet** for now ([#1](https://github.com/Hermantino/glance/issues/1)).
 - **Printing is tested on one printer**, an Epson ET-8500. Other printers should work through CUPS, but paper sizes and types may show raw driver names, and glance tells you when it doesn't recognise a paper size. See [Tested printers](#tested-printers).

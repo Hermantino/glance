@@ -324,8 +324,8 @@ fn ui_tour() {
         if let Some(st) = h.state_mut().editing.as_mut() {
             st.params.angle = 1.5;
             st.params.exposure = 0.3;
-            st.ratio = 3;
-            st.ratio_portrait = false;
+            // Straightened in the photo's own shape (whatever the photo is).
+            st.ratio = crate::edit_ui::ORIGINAL;
             st.crop_auto = true;
             st.refit(false);
         }
@@ -334,7 +334,7 @@ fn ui_tour() {
         press(&mut h, Key::Enter);
         settle(&mut h, 1.5);
         shot(&mut h, &out, "15-after-edit");
-        // Edit again: that 2:3 landscape crop is the photo's own shape, so
+        // Edit again: that crop is the photo's own shape, so
         // Original. Square it and come back: another shape, so Free (its
         // crop isn't pushed back to the photo's shape on the next drag).
         press(&mut h, Key::E);
@@ -361,7 +361,7 @@ fn ui_tour() {
         settle(&mut h, 1.0);
         assert_eq!(ratio(&h), Some(0), "a crop of another shape opens in Free");
         shot(&mut h, &out, "15a-re-edit-free");
-        // Back to the 2:3 edit the rest of the tour expects.
+        // Back to the straightened edit the rest of the tour expects.
         press(&mut h, Key::Escape);
         settle(&mut h, 0.5);
         let p = h.state().current().cloned().unwrap();

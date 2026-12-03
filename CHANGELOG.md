@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- Photos in a wider colour space than sRGB are shown and printed with their real colours: Display P3 (most phones: iPhone HEIC, Samsung JPEG), Adobe RGB (embedded, or marked in EXIF by cameras set to it) and Rec. 2020. They used to look dull, about 15% less saturated. They're converted to sRGB when opened, and Details shows "Colours: Display P3 (shown and printed as sRGB)". Saving still keeps the photo's own colours and profile. sRGB photos are unchanged. First step of #11.
 - Sharpening for print: prints get a light sharpening that makes up for ink spreading into the paper, so they look as crisp as the photo on screen. Choose Off, Low, Standard or High in the print dialog (Standard by default, remembered per printer). The amount follows the print resolution, the paper type (matte papers get more) and the print size. Only the print is sharpened, never the photo on screen or saved files. The levels were tuned on glossy photo paper; matte settings are an estimate, so reports from matte printers are welcome. The numbers can be overridden in a `[sharpen]` table in config.toml.
 - When "Fill" has to trim a photo to fit the paper (a 2:3 photo on 13×18 cm, say), the print dialog says how much and where, with a Crop… button. It opens Edit with the exact shape of the print, and Done brings you back to the print dialog.
 - "Add to print queue" in the photo's top-left corner when the pointer is over it: the queue can be filled with the mouse, not only with Space. Click "In print queue" to take it out again.
@@ -21,6 +22,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The status bar shows an edited photo's size after the crop.
 - Printed photos leave the print queue once CUPS reports the job finished, so the next P doesn't offer them again. While they print they're marked "printing…" in the queue and P leaves them out (P on another photo prints that photo). A cancelled job's photos stay in the queue.
 - In narrow windows, the folder in the status bar is shortened from the start instead of running into the Shortcuts button.
+- Details shows shutter speeds the way cameras do (1/337 s), not as phones store them (1/336.65068922495607 s).
 
 ## [0.1.6] - 2026-11-30
 

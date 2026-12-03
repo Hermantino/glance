@@ -152,6 +152,9 @@ pub struct Loaded {
     /// Size of the full-resolution image (after EXIF rotation).
     pub full_w: u32,
     pub full_h: u32,
+    /// The colour space the photo was converted to sRGB from (e.g. "Display
+    /// P3"), or None for sRGB photos (and with `load_original`).
+    pub colour: Option<String>,
 }
 
 /// Load an image, applying its EXIF orientation. With `max_side`, the result is
@@ -163,6 +166,12 @@ pub fn load(path: &Path, max_side: Option<u32>) -> Result<Loaded, String> {
     load_wanted(path, max_side, &|| true)
 }
 
+/// The full photo in its own colours, not converted to sRGB: for saving,
+/// which keeps the photo's colour profile, so wide-gamut colours survive.
+pub fn load_original(path: &Path) -> Result<Loaded, String> {
+    load_in(path, None, &|| true, false)
+}
+
 /// Like `load`, but gives up with `SKIPPED` if `wanted` says the photo isn't
 /// needed any more by the time it's its turn to be read (browsing moved on).
 pub fn load_wanted(
@@ -170,7 +179,16 @@ pub fn load_wanted(
     max_side: Option<u32>,
     wanted: &dyn Fn() -> bool,
 ) -> Result<Loaded, String> {
-    let (img, orientation) = if is_raw(path) {
+    load_in(path, max_side, wanted, true)
+}
+
+fn load_in(
+    path: &Path,
+    max_side: Option<u32>,
+    wanted: &dyn Fn() -> bool,
+    to_srgb: bool,
+) -> Result<Loaded, String> {
+    let (img, orientation, source) = if is_raw(path) {
         load_raw_preview(path, wanted)?
     } else if is_heif(path) {
         // libheif reads the file itself, so ask here: decoding takes most of a
@@ -178,9 +196,11 @@ pub fn load_wanted(
         if !wanted() {
             return Err(SKIPPED.into());
         }
+        let (img, source) = crate::heic::decode(path)?;
         (
-            DynamicImage::ImageRgba8(crate::heic::decode(path)?),
+            DynamicImage::ImageRgba8(img),
             Orientation::NoTransforms,
+            source,
         )
     } else {
         load_regular(path, wanted)?
@@ -195,11 +215,30 @@ pub fn load_wanted(
     if swaps_sides(orientation) {
         std::mem::swap(&mut full_w, &mut full_h);
     }
+    let mut img = img.into_rgba8();
+    // Converted after shrinking: much less to convert for the screen.
+    let profile = source
+        .filter(|_| to_srgb)
+        .and_then(crate::colour::Profile::new);
+    if let Some(p) = &profile {
+        p.to_srgb(&mut img);
+    }
     Ok(Loaded {
-        img: img.into_rgba8(),
+        img,
         full_w,
         full_h,
+        colour: profile.map(|p| p.name),
     })
+}
+
+/// The colour space a decoded file says it's in: its ICC profile, or else
+/// (camera JPEGs) Adobe RGB marked in EXIF.
+fn colour_source(dec: &mut impl image::ImageDecoder, data: &[u8]) -> Option<crate::colour::Source> {
+    use crate::colour::{Source, exif_says_adobe_rgb};
+    match dec.icc_profile().ok().flatten() {
+        Some(icc) => Some(Source::Icc(icc)),
+        None => exif_says_adobe_rgb(data).then_some(Source::AdobeRgb),
+    }
 }
 
 fn swaps_sides(o: Orientation) -> bool {
@@ -259,18 +298,19 @@ pub fn raw_preview_bytes(path: &Path, wanted: &dyn Fn() -> bool) -> Result<Vec<u
     }
 }
 
-fn load_regular(
-    path: &Path,
-    wanted: &dyn Fn() -> bool,
-) -> Result<(DynamicImage, Orientation), String> {
+/// A decoded photo, how to turn it, and what colour space it says it's in.
+type Decoded = (DynamicImage, Orientation, Option<crate::colour::Source>);
+
+fn load_regular(path: &Path, wanted: &dyn Fn() -> bool) -> Result<Decoded, String> {
     let data = read_file(path, wanted)?;
-    let reader = image::ImageReader::new(std::io::Cursor::new(data))
+    let reader = image::ImageReader::new(std::io::Cursor::new(data.as_slice()))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
     let mut dec = reader.into_decoder().map_err(|e| e.to_string())?;
     let orientation = dec.orientation().unwrap_or(Orientation::NoTransforms);
+    let source = colour_source(&mut dec, &data);
     let img = DynamicImage::from_decoder(dec).map_err(|e| e.to_string())?;
-    Ok((img, orientation))
+    Ok((img, orientation, source))
 }
 
 /// Shrink `img` so its longest side is at most `max`, averaging the pixels each
@@ -340,10 +380,7 @@ fn area_average(src: &[u8], w: u32, h: u32, c: usize, ow: u32, oh: u32) -> Vec<u
 
 /// RAW files carry a full-size JPEG made by the camera. Show that instead of
 /// developing the RAW: instant, and the same look as the camera JPEG.
-fn load_raw_preview(
-    path: &Path,
-    wanted: &dyn Fn() -> bool,
-) -> Result<(DynamicImage, Orientation), String> {
+fn load_raw_preview(path: &Path, wanted: &dyn Fn() -> bool) -> Result<Decoded, String> {
     let data = raw_preview_bytes(path, wanted)?;
     let mut candidates = embedded_jpegs(&data);
     // TIFF-based RAWs (ORF, NEF, CR2, ARW, DNG…) store the rotation in their
@@ -354,11 +391,18 @@ fn load_raw_preview(
         .unwrap_or(Orientation::NoTransforms);
     candidates.sort_by_key(|s| std::cmp::Reverse(s.len()));
     for jpeg in candidates.into_iter().take(4) {
-        if let Ok(img) = image::load_from_memory_with_format(jpeg, ImageFormat::Jpeg) {
-            if img.width() < 200 {
-                continue;
-            }
-            return Ok((img, orientation));
+        let Ok(mut dec) = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(jpeg)) else {
+            continue;
+        };
+        if dec.dimensions().0 < 200 {
+            continue;
+        }
+        // A camera set to Adobe RGB may say so only in the RAW's own EXIF.
+        let source = colour_source(&mut dec, jpeg).or_else(|| {
+            crate::colour::exif_says_adobe_rgb(&data).then_some(crate::colour::Source::AdobeRgb)
+        });
+        if let Ok(img) = DynamicImage::from_decoder(dec) {
+            return Ok((img, orientation, source));
         }
     }
     Err("this RAW file has no embedded preview".into())
@@ -963,6 +1007,84 @@ mod tests {
             2,
             "no temp file left"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Wide-gamut photos are shown converted to sRGB: an Adobe RGB profile in
+    /// the file, or Adobe RGB marked only in EXIF (cameras). Saving an edit
+    /// keeps the photo's own colours (not converted) and its profile.
+    #[test]
+    fn wide_gamut_photos_are_shown_in_srgb_and_saved_as_they_were() {
+        if !exiftool_available() {
+            return;
+        }
+        let dir = temp_dir("colour");
+        let run = |args: &[&str], f: &Path| {
+            let ok = std::process::Command::new("exiftool")
+                .args(["-q", "-q", "-overwrite_original"])
+                .args(args)
+                .arg(f)
+                .status()
+                .is_ok_and(|s| s.success());
+            assert!(ok, "exiftool {args:?}");
+        };
+        // A saturated green: in Adobe RGB it's outside sRGB, so it changes.
+        let green = image::Rgb([60, 200, 60]);
+        let jpeg = |name: &str| {
+            let p = dir.join(name);
+            image::RgbImage::from_pixel(64, 48, green).save(&p).unwrap();
+            p
+        };
+        let icc = dir.join("adobe.icc");
+        std::fs::write(
+            &icc,
+            moxcms::ColorProfile::new_adobe_rgb().encode().unwrap(),
+        )
+        .unwrap();
+
+        let tagged = jpeg("tagged.jpg");
+        run(&[&format!("-icc_profile<={}", icc.display())], &tagged);
+        let marked = jpeg("marked.jpg");
+        run(&["-ColorSpace=Uncalibrated", "-InteropIndex=R03"], &marked);
+        let plain = jpeg("plain.jpg");
+
+        for p in [&tagged, &marked] {
+            let shown = load(p, None).unwrap();
+            assert_eq!(
+                shown.colour.as_deref().map(|c| c.contains("Adobe")),
+                Some(true),
+                "{p:?}"
+            );
+            // (0, 200, 37): the same green needs no red and less blue in sRGB.
+            let [r, g, b, _] = shown.img.get_pixel(32, 24).0;
+            assert!(
+                r < 20 && g >= 195 && b < 50,
+                "{p:?}: more saturated in sRGB, got {r} {g} {b}"
+            );
+        }
+        let shown = load(&plain, None).unwrap();
+        assert_eq!(shown.colour, None);
+        assert!(
+            shown.img.get_pixel(32, 24).0[..3]
+                .iter()
+                .zip(green.0)
+                .all(|(a, b)| a.abs_diff(b) <= 3)
+        );
+
+        // Saving: the pixels as they were, with the profile copied over.
+        let orig = load_original(&tagged).unwrap();
+        assert_eq!(orig.colour, None);
+        let out = dir.join("saved.jpg");
+        assert!(write_image(&orig.img, &out, 95, Some(&tagged)).unwrap());
+        let back = image::open(&out).unwrap().into_rgb8();
+        assert!(
+            back.get_pixel(32, 24)
+                .0
+                .iter()
+                .zip(green.0)
+                .all(|(a, b)| a.abs_diff(b) <= 3)
+        );
+        assert!(load(&out, None).unwrap().colour.is_some(), "profile kept");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

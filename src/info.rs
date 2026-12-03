@@ -9,6 +9,37 @@ pub struct Info {
     pub sections: Vec<(&'static str, Vec<(&'static str, String)>)>,
 }
 
+impl Info {
+    /// Say which colour space the photo was converted to sRGB from, under File.
+    pub fn with_colour(mut self, colour: Option<String>) -> Self {
+        if let Some(c) = colour
+            && let Some((_, file)) = self.sections.iter_mut().find(|(t, _)| *t == "File")
+        {
+            file.push(("Colours", format!("{c} (shown and printed as sRGB)")));
+        }
+        self
+    }
+}
+
+/// An exposure time as photographers write it: 1/336 s, 1/2.5 s, 0.8 s, 30 s.
+/// (Phones store the exact time, e.g. 1/336.65068922495607 s.)
+fn shutter(secs: f64) -> String {
+    if secs.is_nan() || secs <= 0.0 {
+        return String::new();
+    }
+    if secs >= 0.75 {
+        let s = format!("{:.1}", secs);
+        return format!("{} s", s.trim_end_matches(".0"));
+    }
+    let d = 1.0 / secs;
+    if d < 10.0 {
+        let s = format!("{d:.1}");
+        format!("1/{} s", s.trim_end_matches(".0"))
+    } else {
+        format!("1/{} s", d.round())
+    }
+}
+
 pub fn human_size(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= 1e9 {
@@ -104,7 +135,14 @@ pub fn read(path: &Path, full: (u32, u32), size: u64) -> Info {
         if let Some(f) = get(Tag::FNumber) {
             cam.push(("Aperture", f));
         }
-        if let Some(t) = get(Tag::ExposureTime) {
+        if let Some(t) = ex
+            .get_field(Tag::ExposureTime, In::PRIMARY)
+            .and_then(|f| match &f.value {
+                Value::Rational(v) => v.first().map(|r| shutter(r.to_f64())),
+                _ => None,
+            })
+            .or_else(|| get(Tag::ExposureTime))
+        {
             cam.push(("Shutter", t));
         }
         if let Some(i) = get(Tag::PhotographicSensitivity) {
@@ -246,5 +284,20 @@ mod exif_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shutter;
+
+    #[test]
+    fn shutter_speeds_read_like_a_camera() {
+        assert_eq!(shutter(1.0 / 336.65068922495607), "1/337 s");
+        assert_eq!(shutter(1.0 / 250.0), "1/250 s");
+        assert_eq!(shutter(0.4), "1/2.5 s");
+        assert_eq!(shutter(0.5), "1/2 s");
+        assert_eq!(shutter(0.8), "0.8 s");
+        assert_eq!(shutter(30.0), "30 s");
     }
 }

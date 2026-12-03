@@ -1402,6 +1402,7 @@ dependencies = [
  "kamadak-exif",
  "libloading 0.9.1",
  "log",
+ "moxcms",
  "natord",
  "raw-window-handle",
  "rayon",

@@ -2,6 +2,7 @@
 //!
 //! glance doesn't link libheif: the download runs on any Linux, and HEIF photos
 //! (e.g. Fujifilm `.HIF`, iPhone `.HEIC`) open wherever libheif is installed.
+use crate::colour::Source;
 use image::RgbaImage;
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -35,6 +36,21 @@ struct Api {
     image_height: unsafe extern "C" fn(Ptr, c_int) -> c_int,
     image_release: unsafe extern "C" fn(Ptr),
     handle_release: unsafe extern "C" fn(Ptr),
+    icc_size: unsafe extern "C" fn(Ptr) -> usize,
+    icc_read: unsafe extern "C" fn(Ptr, *mut c_void) -> HeifError,
+    nclx_get: unsafe extern "C" fn(Ptr, *mut *mut Nclx) -> HeifError,
+    nclx_free: unsafe extern "C" fn(*mut Nclx),
+}
+
+/// The start of `struct heif_color_profile_nclx` (version 1 fields): colour
+/// described by code points rather than by an ICC profile.
+#[repr(C)]
+struct Nclx {
+    version: u8,
+    color_primaries: c_int,
+    transfer_characteristics: c_int,
+    matrix_coefficients: c_int,
+    full_range_flag: u8,
 }
 
 // The function pointers are plain C functions; libheif is safe to call from
@@ -64,6 +80,10 @@ fn api() -> Option<&'static Api> {
             image_height: sym!("heif_image_get_height"),
             image_release: sym!("heif_image_release"),
             handle_release: sym!("heif_image_handle_release"),
+            icc_size: sym!("heif_image_handle_get_raw_color_profile_size"),
+            icc_read: sym!("heif_image_handle_get_raw_color_profile"),
+            nclx_get: sym!("heif_image_handle_get_nclx_color_profile"),
+            nclx_free: sym!("heif_nclx_color_profile_free"),
             _lib: lib,
         })
     })
@@ -89,8 +109,39 @@ fn check(e: HeifError) -> Result<(), String> {
     Err(format!("libheif: {msg} (error {}/{})", e.code, e.subcode))
 }
 
-/// Decode the primary image of a HEIF file as 8-bit RGBA, rotated/mirrored as stored.
-pub fn decode(path: &Path) -> Result<RgbaImage, String> {
+/// The colour space a HEIF image says it's in: its ICC profile (iPhone), or
+/// else its nclx colour primaries (P3 or Rec. 2020 with an SDR curve).
+///
+/// # Safety
+/// `handle` is a live image handle from `api`.
+unsafe fn colour_source(api: &Api, handle: Ptr) -> Option<Source> {
+    unsafe {
+        let n = (api.icc_size)(handle);
+        if n > 0 {
+            let mut icc = vec![0u8; n];
+            if check((api.icc_read)(handle, icc.as_mut_ptr().cast())).is_ok() {
+                return Some(Source::Icc(icc));
+            }
+        }
+        let mut nclx: *mut Nclx = std::ptr::null_mut();
+        if check((api.nclx_get)(handle, &mut nclx)).is_err() || nclx.is_null() {
+            return None;
+        }
+        let (primaries, transfer) = ((*nclx).color_primaries, (*nclx).transfer_characteristics);
+        (api.nclx_free)(nclx);
+        // HDR curves (PQ 16, HLG 18) aren't for an SDR screen: leave those.
+        let sdr = matches!(transfer, 1 | 2 | 6 | 13 | 14 | 15);
+        match primaries {
+            12 if sdr => Some(Source::DisplayP3),
+            9 if sdr => Some(Source::Bt2020),
+            _ => None,
+        }
+    }
+}
+
+/// Decode the primary image of a HEIF file as 8-bit RGBA, rotated/mirrored as
+/// stored, with the colour space it says it's in.
+pub fn decode(path: &Path) -> Result<(RgbaImage, Option<Source>), String> {
     let api = api().ok_or(
         "HEIC/HEIF photos need libheif — install it with your package manager (e.g. libheif)",
     )?;
@@ -124,8 +175,9 @@ pub fn decode(path: &Path) -> Result<RgbaImage, String> {
             for y in 0..h {
                 out.extend_from_slice(std::slice::from_raw_parts(data.add(y * stride), w * 4));
             }
-            RgbaImage::from_raw(w as u32, h as u32, out)
-                .ok_or_else(|| "libheif: bad image size".to_string())
+            let img = RgbaImage::from_raw(w as u32, h as u32, out)
+                .ok_or_else(|| "libheif: bad image size".to_string())?;
+            Ok((img, colour_source(api, handle)))
         })();
         if !img.is_null() {
             (api.image_release)(img);
@@ -202,6 +254,32 @@ mod tests {
                 "{name}: right half blue, got {right:?}"
             );
             decoded += 1;
+        }
+        // Tagged Display P3 with nclx (as phones that don't embed a profile do):
+        // shown converted to sRGB, so the red is redder.
+        let p3 = dir.join("p3.heic");
+        let ok = std::process::Command::new("heif-enc")
+            .args([
+                "-q",
+                "90",
+                "--colour_primaries",
+                "12",
+                "--transfer_characteristic",
+                "13",
+            ])
+            .args(["--matrix_coefficients", "6", "-o"])
+            .arg(&p3)
+            .arg(&png)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if ok {
+            let d = crate::files::load(&p3, None).expect("decodes");
+            assert_eq!(d.colour.as_deref(), Some("Display P3"));
+            let red = d.img.get_pixel(40, 100).0;
+            assert!(
+                red[0] > 230 && red[1] < 40,
+                "P3 red shown in sRGB, got {red:?}"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert!(

@@ -1,4 +1,5 @@
 //! glance — a fast photo viewer: browse a folder, make quick fixes, print.
+mod colour;
 mod config;
 #[cfg(feature = "demo")]
 mod demo;
@@ -578,7 +579,7 @@ impl App {
                     full,
                     file_size,
                     // The file was just read, so this comes from memory, not the disk.
-                    info: Arc::new(info::read(&path, full, file_size)),
+                    info: Arc::new(info::read(&path, full, file_size).with_colour(l.colour)),
                     raw: files::raw_sibling(&path),
                     copy_only: files::read_only_format(&path),
                 }
@@ -969,7 +970,9 @@ impl App {
                 chosen
             };
             let res = (|| {
-                let full = files::load(&path, None)?;
+                // In the photo's own colours: its profile is copied onto the
+                // saved file, so a Display P3 photo stays P3.
+                let full = files::load_original(&path)?;
                 let out = edit::render(&full.img, &params);
                 let dst = match mode {
                     SaveMode::Copy => files::copy_path(&path),

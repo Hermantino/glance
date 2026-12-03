@@ -20,6 +20,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 kamadak-exif = "0.6.2"
 libloading = "0.9.1"
 log = "0.4"
+moxcms = "0.8.1"
 natord = "1.0.9"
 raw-window-handle = "0.6.2"
 rayon = "1.12.0"
