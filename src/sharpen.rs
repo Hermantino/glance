@@ -101,7 +101,7 @@ impl Default for Tuning {
         Self {
             radius_mm: 0.075,
             low: 0.4,
-            standard: 0.65,
+            standard: 0.55,
             high: 1.05,
             matte_amount: 1.4,
             matte_radius: 1.3,
