@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-04
+
 ### Added
 - RAWmakase is offered in "Develop RAW…" when it's installed (#13).
 - Photos taken in a wider colour space than sRGB are shown and printed with their real colours: Display P3 (most phones: iPhone HEIC, Samsung JPEG), Adobe RGB (embedded, or marked in EXIF by cameras set to it) and Rec. 2020. They used to look dull and less saturated. They're converted to sRGB when opened, and Details shows "Colours: Display P3 (shown and printed as sRGB)". Saving still keeps the photo's own colours and profile. sRGB photos are unchanged. First step of #11.
@@ -124,7 +126,8 @@ First public release.
 - Photo details panel: file facts plus camera, lens, exposure, date and location from EXIF, including RAW files.
 - RAW files show the camera's embedded preview; "Develop RAW…" opens them in an installed RAW developer.
 
-[Unreleased]: https://github.com/Hermantino/glance/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/Hermantino/glance/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/Hermantino/glance/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/Hermantino/glance/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/Hermantino/glance/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Hermantino/glance/compare/v0.1.3...v0.1.4
