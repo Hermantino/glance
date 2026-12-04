@@ -1481,7 +1481,7 @@ mod pipeline {
                 Ok("high") => crate::sharpen::Level::High,
                 _ => crate::sharpen::Level::Standard,
             },
-            tuning: crate::config::Config::load().sharpen.tuning(),
+            tuning: crate::config::Config::load_checked().0.sharpen.tuning(),
             test_sheet: crate::sharpen::TestCrop::from_env(),
         };
         let (pdf, _) = super::render_pdf(&job, &|_| {}).unwrap();

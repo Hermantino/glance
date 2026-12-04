@@ -289,9 +289,10 @@ impl App {
 
         let (dir, files, idx) = resolve_start(start);
         let (tx, rx) = mpsc::channel();
+        let (config, config_problem) = Config::load_checked();
         let mut app = App {
             ctx: cc.egui_ctx.clone(),
-            config: Config::load(),
+            config,
             dir,
             files,
             idx,
@@ -384,6 +385,9 @@ impl App {
                 ctx.request_repaint();
             }
         });
+        if let Some(problem) = config_problem {
+            app.set_error(problem);
+        }
         app
     }
 

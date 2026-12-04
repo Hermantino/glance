@@ -26,7 +26,7 @@ The apps I tried:
 | [Editt](https://github.com/mirarr-app/editt) | ✓ | ✓ | ✓ | ✓ (filters and tuning) | – | – |
 | [Loupe](https://apps.gnome.org/Loupe/) (GNOME Image Viewer) | ✓ | ✓ | 90° turns | – | ✓ | system print dialog |
 | [gThumb](https://gitlab.gnome.org/GNOME/gthumb) | ✓ | ✓ | ✓ | ✓ | ✓ | system print dialog with a layout tab (several photos per page) |
-| **glance** | ✓ | ✓ with paper sizes named | ✓ | ✓ + before/after | ✓ incl. RAW | photo-paper dialog, print queue, ink levels; one photo per sheet |
+| **glance** | ✓ | ✓ with paper sizes named | ✓ | ✓ + before/after | ✓ incl. RAW | photo-paper dialog, print queue, ink levels, print sharpening; one photo per sheet |
 
 <sub>Based on each project's documentation, November 2026. If I got something wrong about an app you know, please tell me and I'll fix it.</sub>
 
@@ -44,16 +44,17 @@ glance isn't meant to become yet another image editor or photo library manager. 
 
 - **Browse**: start with a photo, a folder, or nothing (the current folder), then open others from the toolbar (the desktop's own file chooser) or by dropping a photo or folder onto the window; ←/→ go through every photo in the folder. Neighbouring photos are preloaded, so stepping through is instant. Wheel zoom, drag to pan, double-click for 1:1, fullscreen. Drag the photo out of the window (when it fits) onto a file manager to copy it, or onto a terminal to type its path. Zooming in loads the full-resolution photo on demand, so you can check focus at true 100%; the status bar shows the zoom level and whether you're seeing full resolution, and clicking it offers Fit, 50%, 100% and 200%. Edited photos are shown at full resolution too, with the edits applied.
 - **Formats**: JPEG, PNG, TIFF, WebP, GIF, BMP, HEIC/HEIF/AVIF (including Fujifilm `.HIF`, via the system's libheif), and RAW files through their embedded preview.
-- **Edit**: crop with ratio presets (2:3 for 10×15 cm / 4×6″, 5:7, 4:5, A4, square…), free rotation up to ±45° in 0.1° steps (slider, or drag a knob next to a corner) plus 90° turns, rule-of-thirds guides, exposure and gamma. Undo and redo with Ctrl+Z / Ctrl+Shift+Z. Hold B to compare with the original. Edits are non-destructive until saved; saving makes a copy by default (overwrite, or overwrite with a backup, in Preferences). After Done, the toolbar says "edited, not saved" with a Save button (or Ctrl+S), and quitting offers to save them first.
-- **Print**: any CUPS printer or saved preset; paper size, feeder, paper type, colour or black & white (picked from the photo), ink levels, fill or fit, orientation, margins, copies, and a live preview with print size and the photo's ppi. The page is composed at the exact paper size, at the resolution the printer's driver prints at (found from CUPS or the printer, shown in the dialog, and changeable), and sent as a PDF with no CUPS scaling, so photos are never stretched or resampled into jagged lines. Remembers the options last used with each printer.
+- **Edit**: crop in the photo's own shape (the default, so a 3:2 photo still fills 10×15 cm paper), freely, or with ratio presets (2:3 for 10×15 cm / 4×6″, 5:7, 4:5, A4, square…), free rotation up to ±45° in 0.1° steps (slider, or drag a knob next to a corner) plus 90° turns, rule-of-thirds guides, exposure and gamma. Undo and redo with Ctrl+Z / Ctrl+Shift+Z. Hold B to compare with the original. Edits are non-destructive until saved; saving makes a copy by default (overwrite, or overwrite with a backup, in Preferences). After Done, the toolbar says "edited, not saved" with a Save button (or Ctrl+S), and quitting offers to save them first.
+- **Print**: any CUPS printer or saved preset; paper size, feeder, paper type, colour or black & white (picked from the photo), ink levels, fill or fit, orientation, margins, copies, and a live preview with print size and the photo's ppi. The page is composed at the exact paper size, at the resolution the printer's driver prints at (found from CUPS or the printer, shown in the dialog, and changeable), and sent as a PDF with no CUPS scaling, so photos are never stretched or resampled into jagged lines. Print sharpening (Off, Low, Standard or High) makes up for the ink spreading into the paper; only the print is sharpened, never the photo on screen or saved files (see [Tuning print sharpening](#tuning-print-sharpening)). Remembers the options last used with each printer.
 - **Print queue**: mark photos with Space, or with "Add to print queue" in the photo's corner, while browsing (say, a freshly filled SD card), then print them all in one go, one per sheet: P or the toolbar's Print (it shows the count) prints the queue, and the print dialog can switch to only the photo on screen. Thumbnails under the print preview show every sheet; × leaves one out of that print. Once the printer has finished a job (glance follows it in CUPS), its photos leave the queue; if the job is cancelled they stay. Edits are kept per photo. With the queue panel open, the photo you're viewing is outlined in the list, which follows you as you browse.
-- **Details**: a side panel with file size, dimensions, camera, lens, focal length, aperture, shutter speed, ISO, date taken and location, read from EXIF (including RAW files from most cameras).
+- **Details**: a side panel with file size, dimensions, camera, lens, focal length, aperture, shutter speed, ISO, date taken and location, read from EXIF (including RAW files from most cameras), and the photo's colour space when it isn't sRGB.
+- **Colours**: glance works in sRGB, the standard colour space of most screens, the web and photo printing. Photos taken in a wider colour space (Display P3 from most phones, Adobe RGB from cameras set to it, Rec. 2020) are converted to sRGB when opened, so what you see on screen is what gets printed, and phone photos don't look dull. Saving an edit keeps the photo's own colour space and profile, so nothing is lost.
 - **Omarchy**: on [Omarchy](https://omarchy.org), glance follows your theme live (accent, background, corner style), like Omarchy's own apps. On other desktops it keeps its own amber look.
 - **RAW**: shows the camera's embedded JPEG preview. A RAW shot together with a JPEG or HEIF (RAW+JPEG on the camera) is listed once, as the JPEG. "Develop RAW…", next to the file name, opens the file in an installed RAW developer (darktable, RapidRAW, RAWmakase, RawTherapee, ART…). glance does not develop RAW files itself.
 
 ## Known limitations
 
-- **Basic colour management.** Photos made in Display P3 (most phones), Adobe RGB or Rec. 2020 are converted to sRGB when opened, so they show and print with their real colours (Details says so). Saving keeps the photo's own colours and profile. Beyond that, the screen and the printer are taken to be sRGB: there are no monitor or printer profiles yet ([#11](https://github.com/Hermantino/glance/issues/11)).
+- **Colour management stops at sRGB.** glance shows and prints everything in sRGB (photos taken in wider colour spaces are converted, see [Colours](#features)), and takes the screen and the printer to be sRGB too: there are no monitor or printer profiles yet ([#11](https://github.com/Hermantino/glance/issues/11)). On a wide-gamut monitor set to its native colours, photos look more saturated than they are; colours very close to the edge of the printer's range may print slightly differently from the screen.
 - **RAW files show the camera's embedded preview**, not a developed image. Some cameras embed a small one.
 - **One photo per sheet** for now ([#1](https://github.com/Hermantino/glance/issues/1)).
 - **Printing is tested on one printer**, an Epson ET-8500. Other printers should work through CUPS, but paper sizes and types may show raw driver names, and glance tells you when it doesn't recognise a paper size. See [Tested printers](#tested-printers).
@@ -62,6 +63,19 @@ glance isn't meant to become yet another image editor or photo library manager. 
 - **Dragging a photo out of glance works on Wayland only**; X11 support is planned. Dropping photos onto glance works on both.
 - **"Overwrite, keep the original"** tells photos apart by when they were taken. If a different file with the same name and no capture date (a screenshot, a scan) replaces one that was already backed up, its original isn't backed up again. The default, saving a copy, never touches originals.
 - The ready-made download is for x86_64 only.
+
+## Tuning print sharpening
+
+The default sharpening (Standard) was tuned on an Epson ET-8500 with glossy photo paper. Papers and printers differ, so it's worth printing the same photo at Low and at Standard and comparing them. If none of the levels suits you, change their strength by adding a `[sharpen]` section at the end of `~/.config/glance/config.toml` (these are the defaults):
+
+```toml
+[sharpen]
+low = 0.4
+standard = 0.55
+high = 1.05
+```
+
+Only the values you write there are changed; the others keep glance's defaults, so they still improve with new releases. glance keeps the section when it saves its preferences (comments aren't kept). If a typo makes the file unreadable, glance says so when it starts, uses its defaults, and keeps your file as `config.toml.bad` to fix. Also available, for the curious: `radius_mm` (size of the sharpening on paper, 0.075), `threshold` (differences smaller than this, in 0–255 levels, are left alone so skies and skin stay smooth, 2.0), and `matte_amount` / `matte_radius` (how much stronger and wider it is on matte papers, 1.4 and 1.3). The matte values haven't been tested on real prints yet: if you print on matte paper, [tell us](https://github.com/Hermantino/glance/issues) how it looks.
 
 ## Tested printers
 
@@ -184,7 +198,7 @@ Unless you explicitly state otherwise, any contribution intentionally submitted 
 
 ## Acknowledgements
 
-- [egui / eframe](https://github.com/emilk/egui) for the UI, [image](https://github.com/image-rs/image) for decoding, [kamadak-exif](https://github.com/kamadak/exif-rs) for EXIF, [wayland-rs](https://github.com/Smithay/wayland-rs) for dragging photos in and out, [rfd](https://github.com/PolyMeilex/rfd) for the file chooser.
+- [egui / eframe](https://github.com/emilk/egui) for the UI, [image](https://github.com/image-rs/image) for decoding, [kamadak-exif](https://github.com/kamadak/exif-rs) for EXIF, [moxcms](https://github.com/awxkee/moxcms) for colour conversion, [wayland-rs](https://github.com/Smithay/wayland-rs) for dragging photos in and out, [rfd](https://github.com/PolyMeilex/rfd) for the file chooser.
 - Text font: [Noto Sans](https://notofonts.github.io/) (OFL, see [assets/NotoSans-LICENSE-OFL.txt](assets/NotoSans-LICENSE-OFL.txt)).
 - Fonts bundled by egui: Ubuntu (Ubuntu Font Licence), Hack (MIT and Bitstream Vera licence), Noto Emoji (OFL), emoji-icon-font (MIT).
 - Icons from [Phosphor Icons](https://phosphoricons.com/) (MIT, see [assets/Phosphor-LICENSE-MIT.txt](assets/Phosphor-LICENSE-MIT.txt)).

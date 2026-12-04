@@ -58,11 +58,41 @@ fn path() -> Option<PathBuf> {
 }
 
 impl Config {
-    pub fn load() -> Self {
-        path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
+    /// The preferences, or the defaults if there are none yet. The file may
+    /// be edited by hand (a `[sharpen]` table), so if it can't be read it's
+    /// copied to config.toml.bad first, since the next save would replace it
+    /// with the defaults. Returns what went wrong, to show.
+    pub fn load_checked() -> (Self, Option<String>) {
+        match path() {
+            Some(p) => Self::load_checked_from(&p),
+            None => (Self::default(), None),
+        }
+    }
+
+    fn load_checked_from(p: &std::path::Path) -> (Self, Option<String>) {
+        let Ok(text) = std::fs::read_to_string(p) else {
+            return (Self::default(), None);
+        };
+        match toml::from_str(&text) {
+            Ok(c) => (c, None),
+            Err(e) => {
+                let bad = p.with_extension("toml.bad");
+                let kept = std::fs::copy(p, &bad).is_ok();
+                let why = e.to_string();
+                let why = why.lines().next().unwrap_or("").trim_end_matches(':');
+                (
+                    Self::default(),
+                    Some(format!(
+                        "Couldn't read config.toml ({why}): using default preferences.{}",
+                        if kept {
+                            format!(" Your file is kept as {}.", bad.display())
+                        } else {
+                            String::new()
+                        }
+                    )),
+                )
+            }
+        }
     }
 
     pub fn save(&self) {
@@ -78,5 +108,49 @@ impl Config {
                 let _ = std::fs::remove_file(&tmp);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `[sharpen]` section added by hand at the end of the file (as the
+    /// README says) is read, and kept when glance saves its preferences.
+    #[test]
+    fn hand_written_sharpen_section_survives_a_save() {
+        let file = "save_mode = \"Copy\"\njpeg_quality = 95\nthirds = true\n\n\
+                    [print_options.EPSON]\nMediaType = \"Glossy\"\n\n\
+                    [print_sharpen]\nEPSON = \"Low\"\n\n\
+                    [sharpen]\nstandard = 0.7\n";
+        let c: Config = toml::from_str(file).unwrap();
+        assert_eq!(c.sharpen.tuning().standard, 0.7);
+        let again: Config = toml::from_str(&toml::to_string_pretty(&c).unwrap()).unwrap();
+        assert_eq!(again.sharpen.tuning().standard, 0.7);
+        assert_eq!(
+            again.sharpen.tuning().low,
+            crate::sharpen::Tuning::default().low
+        );
+        assert_eq!(again.jpeg_quality, 95);
+    }
+
+    /// A typo in a hand-edited file: glance starts with the defaults, says
+    /// why, and keeps the file as config.toml.bad before any save replaces it.
+    #[test]
+    fn unreadable_file_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("glance-config-{}", std::process::id()));
+        let file = dir.join("glance").join("config.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "jpeg_quality = 95\n[sharpen]\nstandard = 0,7\n").unwrap();
+        let (c, problem) = Config::load_checked_from(&file);
+        let problem = problem.expect("the problem is reported");
+        assert!(problem.contains("line 3"), "{problem}");
+        assert!(problem.contains("config.toml.bad"), "{problem}");
+        assert_eq!(c.jpeg_quality, Config::default().jpeg_quality);
+        assert_eq!(
+            std::fs::read(file.with_extension("toml.bad")).unwrap(),
+            std::fs::read(&file).unwrap()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
