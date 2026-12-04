@@ -711,7 +711,7 @@ fn sharpen_row(ui: &mut egui::Ui, pu: &mut PrintUi) {
         if pu.sharpen != sharpen::Level::Off {
             let paper = sharpen::paper_of(&pu.chosen());
             ui.weak(format!(
-                "for {} paper at {} dpi · the print only",
+                "Sized for {} paper at {} dpi.\nOnly the printed copy is sharpened, not your photo.",
                 paper.name(),
                 pu.sheet_dpi()
             ));

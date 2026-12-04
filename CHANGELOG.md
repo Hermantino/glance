@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+- The note under Sharpening in the print dialog says it plainly: "Sized for glossy paper at 360 dpi. Only the printed copy is sharpened, not your photo." It used to end with a cryptic "· the print only".
+
 ## [0.1.7] - 2026-12-04
 
 ### Added
