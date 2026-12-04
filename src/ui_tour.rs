@@ -488,3 +488,51 @@ fn demo_record() {
         t0.elapsed().as_secs_f32()
     );
 }
+
+/// The README screenshots (browse with Details, Edit, a batch print),
+/// rendered offscreen. GLANCE_SHOTS_PHOTO (the photo to show; its folder is
+/// queued for the print) and GLANCE_SHOTS_OUT are required.
+#[test]
+#[ignore]
+fn readme_shots() {
+    let (Some(photo), Some(out)) = (
+        std::env::var_os("GLANCE_SHOTS_PHOTO").map(PathBuf::from),
+        std::env::var_os("GLANCE_SHOTS_OUT").map(PathBuf::from),
+    ) else {
+        eprintln!("set GLANCE_SHOTS_PHOTO and GLANCE_SHOTS_OUT");
+        return;
+    };
+    std::fs::create_dir_all(&out).unwrap();
+    let size = std::env::var("GLANCE_TOUR_SIZE")
+        .ok()
+        .map_or(Vec2::new(1261.0, 720.0), |s| {
+            let (w, h) = s.split_once('x').unwrap();
+            Vec2::new(w.parse().unwrap(), h.parse().unwrap())
+        });
+    let mut h = open(size, &photo);
+    let photo = std::fs::canonicalize(&photo).unwrap_or(photo);
+    h.state_mut().info_open = true;
+    settle(&mut h, 1.0);
+    shot(&mut h, &out, "browse");
+    h.state_mut().info_open = false;
+    h.state_mut().start_edit();
+    if let Some(st) = h.state_mut().editing.as_mut() {
+        st.params.angle = 1.5;
+        st.params.exposure = 0.3;
+        st.ratio = 3;
+        st.ratio_portrait = false;
+        st.crop_auto = true;
+        st.refit(false);
+    }
+    settle(&mut h, 1.5);
+    shot(&mut h, &out, "edit");
+    press(&mut h, Key::Escape);
+    settle(&mut h, 0.5);
+    // A batch: every photo of the folder queued, the one shown first, then P.
+    let mut all = h.state().files.clone();
+    all.sort_by_key(|p| *p != photo);
+    h.state_mut().queue = all;
+    press(&mut h, Key::P);
+    settle(&mut h, 3.0);
+    shot(&mut h, &out, "print");
+}

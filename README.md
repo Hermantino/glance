@@ -89,7 +89,7 @@ Printed with glance on a printer not listed here? [Tell us how it went](https://
 
 | Browse | Edit | Print |
 |---|---|---|
-| ![Browsing with the details panel open](assets/screenshots/browse.png) | ![Editing: crop frame, rotation knobs and light sliders](assets/screenshots/edit.png) | ![Print dialog with preview, paper options, colour or black & white, print resolution, and ink levels](assets/screenshots/print.png) |
+| ![Browsing with the details panel open](assets/screenshots/browse.png) | ![Editing: crop frame, rotation knobs and light sliders](assets/screenshots/edit.png) | ![Print dialog for three queued photos: the queue or only this photo, sheet thumbnails, preview, paper options, colour or black & white, print resolution, print sharpening and ink levels](assets/screenshots/print.png) |
 
 ## Keyboard shortcuts
 
