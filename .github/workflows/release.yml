@@ -32,7 +32,7 @@ jobs:
           name="glance-${TAG#v}-x86_64-linux"
           mkdir -p "$name"
           cp target/release/glance glance.desktop assets/glance.svg README.md LICENSE-MIT LICENSE-APACHE "$name/"
-          cp assets/Phosphor-LICENSE-MIT.txt "$name/"
+          cp assets/Phosphor-LICENSE-MIT.txt assets/NotoSans-LICENSE-OFL.txt "$name/"
           cat > "$name/install.sh" <<'SH'
           #!/bin/sh
           # Installs glance for the current user (~/.local).

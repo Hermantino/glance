@@ -1,12 +1,12 @@
 # Maintainer: Hermantino <42477109+Hermantino@users.noreply.github.com>
 pkgname=glance-viewer
 _pkgname=glance
-pkgver=0.1.6
+pkgver=0.1.7
 pkgrel=1
 pkgdesc='Fast photo viewer: browse a folder, make quick fixes, print (CUPS)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/Hermantino/glance'
-license=('MIT OR Apache-2.0')
+license=('MIT OR Apache-2.0' 'OFL-1.1')
 depends=('cups' 'gcc-libs' 'glibc' 'hicolor-icon-theme' 'libxkbcommon' 'vulkan-icd-loader' 'wayland')
 makedepends=('cargo')
 optdepends=(
@@ -23,7 +23,7 @@ optdepends=(
 )
 conflicts=("$_pkgname" 'glance-git')
 source=("$_pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('0f2b28180f210383763ee539394e3540d83a99d7de8fb8263cb66ef0ab846b2c')
+sha256sums=('89d690be40d1248da33f14782cf69a4f5c90dd08c08e8bad139d059323449067')
 
 prepare() {
   cd "$_pkgname-$pkgver"
@@ -52,4 +52,5 @@ package() {
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 LICENSE-MIT LICENSE-APACHE -t "$pkgdir/usr/share/licenses/$pkgname/"
   install -Dm644 assets/Phosphor-LICENSE-MIT.txt "$pkgdir/usr/share/licenses/$pkgname/Phosphor-LICENSE-MIT.txt"
+  install -Dm644 assets/NotoSans-LICENSE-OFL.txt "$pkgdir/usr/share/licenses/$pkgname/NotoSans-LICENSE-OFL.txt"
 }
