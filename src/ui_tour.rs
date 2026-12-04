@@ -430,3 +430,61 @@ fn ui_tour() {
         shot(&mut h, &out, "23-small-edit");
     }
 }
+
+/// Records the README demo offscreen: the scripted tour (`--features demo`)
+/// runs in the harness on wall-clock time, and frames are captured about 12
+/// times a second with their real times, so nothing of the desktop can end
+/// up in a frame. GLANCE_DEMO_PHOTOS (a photo or folder) and GLANCE_DEMO_OUT
+/// are required; GLANCE_TOUR_SIZE sets the window (1150x720).
+#[cfg(feature = "demo")]
+#[test]
+#[ignore]
+fn demo_record() {
+    let (Some(start), Some(out)) = (
+        std::env::var_os("GLANCE_DEMO_PHOTOS").map(PathBuf::from),
+        std::env::var_os("GLANCE_DEMO_OUT").map(PathBuf::from),
+    ) else {
+        eprintln!("set GLANCE_DEMO_PHOTOS and GLANCE_DEMO_OUT");
+        return;
+    };
+    std::fs::create_dir_all(&out).unwrap();
+    let size = std::env::var("GLANCE_TOUR_SIZE")
+        .ok()
+        .map_or(Vec2::new(1150.0, 720.0), |s| {
+            let (w, h) = s.split_once('x').unwrap();
+            Vec2::new(w.parse().unwrap(), h.parse().unwrap())
+        });
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .build_eframe(move |cc| App::new(cc, Some(start)));
+    let t0 = Instant::now();
+    let mut frames: Vec<(f32, image::RgbaImage)> = Vec::new();
+    let mut next = 0.0;
+    // The tour ends at 29.8 s.
+    while t0.elapsed().as_secs_f32() < 29.7 {
+        step(&mut h);
+        let t = t0.elapsed().as_secs_f32();
+        if t >= next {
+            frames.push((t, h.render().expect("render")));
+            next += 1.0 / 12.0;
+        } else {
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+    // Each frame lasts until the next one; a list for ffmpeg's concat.
+    let mut list = String::new();
+    for (i, (t, img)) in frames.iter().enumerate() {
+        let name = format!("f{i:04}.png");
+        img.save(out.join(&name)).unwrap();
+        let end = frames.get(i + 1).map_or(t + 1.0 / 12.0, |f| f.0);
+        list += &format!("file '{name}'\nduration {:.4}\n", end - t);
+    }
+    std::fs::write(out.join("frames.txt"), list).unwrap();
+    eprintln!(
+        "{} frames in {:.1} s",
+        frames.len(),
+        t0.elapsed().as_secs_f32()
+    );
+}

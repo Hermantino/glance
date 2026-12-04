@@ -9,7 +9,7 @@
 
 A fast, lightweight photo viewer for Linux with built-in photo-paper printing, written in Rust.
 
-<p align="center"><img src="assets/screenshots/demo.gif?v=0.1.6" width="800" alt="glance demo: browsing photos with the arrow keys and the details panel, cropping to 10×15, levelling, brightening and comparing with the original, adding three photos to the print queue, and the print dialog with paper size, ink levels and the printer's 360 dpi resolution, switching to black &amp; white"></p>
+<p align="center"><img src="assets/screenshots/demo.gif?v=0.1.7" width="800" alt="glance demo: browsing photos with the arrow keys and the details panel, adding a photo to the print queue, cropping to 10×15, levelling, brightening and comparing with the original, queueing two more photos, then P opens the print dialog for all three: sheet thumbnails, paper size, ink levels, the printer's 360 dpi resolution, print sharpening set to High, and switching to black &amp; white"></p>
 
 ## Why
 
@@ -177,7 +177,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-To re-record the README demo, build with `cargo build --release --features demo`: glance then plays a short scripted tour of its features and closes. For screenshots, `GLANCE_DEMO=show:edit` (or `info`, `print`, `prefs`, `queue`) opens that screen and stays there.
+To re-record the README demo, build with `cargo build --release --features demo`: glance then plays a short scripted tour of its features and closes. It can also be recorded offscreen, with no window on the desktop: `GLANCE_DEMO_PHOTOS=<folder> GLANCE_DEMO_OUT=<dir> cargo test --release --features demo demo_record -- --ignored` saves its frames, with a `frames.txt` list giving each frame's duration for ffmpeg's concat input. For screenshots, `GLANCE_DEMO=show:edit` (or `info`, `print`, `prefs`, `queue`) opens that screen and stays there.
 
 A few tests can also run on real photos (JPEG and RAW): point them at a folder with `GLANCE_TEST_PHOTOS=/path/to/photos cargo test`. Without it they use generated images or are skipped.
 
