@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 const DEVELOPERS: &[(&str, &[&str])] = &[
     ("darktable", &["darktable"]),
     ("RapidRAW", &["RapidRAW", "rapidraw"]),
+    ("RAWmakase", &["rawmakase"]),
     ("RawTherapee", &["rawtherapee"]),
     ("ART", &["ART", "art"]),
     ("Ansel", &["ansel"]),
@@ -16,9 +17,8 @@ const DEVELOPERS: &[(&str, &[&str])] = &[
     ("Capture One", &["captureone", "CaptureOne"]),
 ];
 
-fn find_in_path(bin: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths)
+fn find_in_path(bin: &str, paths: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(paths)
         .map(|d| d.join(bin))
         .find(|p| p.is_file())
 }
@@ -42,11 +42,16 @@ pub fn installed() -> Vec<(String, PathBuf)> {
 }
 
 fn search() -> Vec<(String, PathBuf)> {
+    search_in(&std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// The developers found in `paths` (a PATH-style list of folders).
+fn search_in(paths: &std::ffi::OsStr) -> Vec<(String, PathBuf)> {
     DEVELOPERS
         .iter()
         .filter_map(|(name, bins)| {
             bins.iter()
-                .find_map(|b| find_in_path(b))
+                .find_map(|b| find_in_path(b, paths))
                 .map(|p| (name.to_string(), p))
         })
         .collect()
@@ -91,4 +96,21 @@ pub fn launch(exe: &Path, file: &Path) -> Result<(), String> {
         let _ = child.wait();
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A developer installed in a folder on PATH is listed, under its name.
+    #[test]
+    fn finds_rawmakase_on_path() {
+        let dir = std::env::temp_dir().join(format!("glance-raw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(search_in(dir.as_os_str()).is_empty());
+        std::fs::write(dir.join("rawmakase"), b"#!/bin/sh\n").unwrap();
+        let found = search_in(dir.as_os_str());
+        assert_eq!(found, [("RAWmakase".to_string(), dir.join("rawmakase"))]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

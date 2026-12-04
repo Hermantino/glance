@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- RAWmakase is offered in "Develop RAW…" when it's installed (#13).
 - Photos in a wider colour space than sRGB are shown and printed with their real colours: Display P3 (most phones: iPhone HEIC, Samsung JPEG), Adobe RGB (embedded, or marked in EXIF by cameras set to it) and Rec. 2020. They used to look dull, about 15% less saturated. They're converted to sRGB when opened, and Details shows "Colours: Display P3 (shown and printed as sRGB)". Saving still keeps the photo's own colours and profile. sRGB photos are unchanged. First step of #11.
 - Sharpening for print: prints get a light sharpening that makes up for ink spreading into the paper, so they look as crisp as the photo on screen. Choose Off, Low, Standard or High in the print dialog (Standard by default, remembered per printer). The amount follows the print resolution, the paper type (matte papers get more) and the print size. Only the print is sharpened, never the photo on screen or saved files. The levels were tuned on glossy photo paper; matte settings are an estimate, so reports from matte printers are welcome. The numbers can be overridden in a `[sharpen]` table in config.toml.
 - When "Fill" has to trim a photo to fit the paper (a 2:3 photo on 13×18 cm, say), the print dialog says how much and where, with a Crop… button. It opens Edit with the exact shape of the print, and Done brings you back to the print dialog.
